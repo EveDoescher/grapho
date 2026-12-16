@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
+             xmlns:tns="http://seguradora.com.br/endosso/ws"
+             xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+             name="EndossoWebService"
+             targetNamespace="http://seguradora.com.br/endosso/ws">
+    <message name="EmitirEndossoInput">
+        <part name="parameters" element="tns:EmitirEndossoXmlRequest"/>
+    </message>
+    <message name="EmitirEndossoOutput">
+        <part name="parameters" element="tns:EmitirEndossoXmlResponse"/>
+    </message>
+    <portType name="EndossoPortType">
+        <operation name="emitirEndosso">
+            <input message="tns:EmitirEndossoInput"/>
+            <output message="tns:EmitirEndossoOutput"/>
+        </operation>
+    </portType>
+</definitions>

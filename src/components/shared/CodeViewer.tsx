@@ -1,0 +1,256 @@
+import { useMemo, type ReactNode } from "react";
+import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+
+const JAVA_KEYWORDS = new Set([
+  "package",
+  "import",
+  "public",
+  "private",
+  "protected",
+  "class",
+  "interface",
+  "enum",
+  "extends",
+  "implements",
+  "static",
+  "final",
+  "void",
+  "return",
+  "if",
+  "else",
+  "for",
+  "while",
+  "switch",
+  "case",
+  "default",
+  "break",
+  "continue",
+  "new",
+  "throw",
+  "throws",
+  "try",
+  "catch",
+  "finally",
+  "this",
+  "super",
+  "true",
+  "false",
+  "null",
+  "boolean",
+  "int",
+  "long",
+  "double",
+  "float",
+  "byte",
+  "short",
+  "char", "record", "sealed", "permits", "yield", "var", "instanceof", "synchronized", "volatile", "transient", "abstract", "native", "assert",
+]);
+
+function highlightJavaLine(line: string, state: { blockComment: boolean; textBlock: boolean }): ReactNode[] {
+  const tokens: ReactNode[] = [];
+  let i = 0;
+  let key = 0;
+
+  while (i < line.length) {
+    if (state.blockComment) {
+      const end = line.indexOf("*/", i);
+      const next = end < 0 ? line.length : end + 2;
+      tokens.push(<span key={key++} className="italic text-ink-3">{line.slice(i, next)}</span>);
+      state.blockComment = end < 0; i = next; continue;
+    }
+    if (state.textBlock || line.startsWith('"""', i)) {
+      const start = state.textBlock ? i : i + 3;
+      const end = line.indexOf('"""', start);
+      const next = end < 0 ? line.length : end + 3;
+      tokens.push(<span key={key++} style={{color: "var(--c-jade)"}}>{line.slice(i, next)}</span>);
+      state.textBlock = end < 0; i = next; continue;
+    }
+    // Line comment
+    if (line[i] === "/" && line[i + 1] === "/") {
+      tokens.push(
+        <span key={key++} className="italic text-ink-3">
+          {line.slice(i)}
+        </span>
+      );
+      break;
+    }
+    // Block comment fragment
+    if (line[i] === "/" && line[i + 1] === "*") {
+      const end = line.indexOf("*/", i + 2);
+      state.blockComment = end === -1;
+      const slice = end === -1 ? line.slice(i) : line.slice(i, end + 2);
+      tokens.push(
+        <span key={key++} className="italic text-ink-3">
+          {slice}
+        </span>
+      );
+      i += slice.length;
+      continue;
+    }
+    // String literal
+    if (line[i] === '"' || line[i] === "'") {
+      const quote = line[i];
+      let j = i + 1;
+      while (j < line.length) {
+        if (line[j] === "\\" && j + 1 < line.length) {
+          j += 2;
+          continue;
+        }
+        if (line[j] === quote) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      tokens.push(
+        <span key={key++} style={{ color: "var(--c-jade)" }}>
+          {line.slice(i, j)}
+        </span>
+      );
+      i = j;
+      continue;
+    }
+    // Annotation @Name
+    if (line[i] === "@") {
+      let j = i + 1;
+      while (j < line.length && /[\w.]/.test(line[j])) j++;
+      tokens.push(
+        <span key={key++} style={{ color: "var(--c-amber)" }}>
+          {line.slice(i, j)}
+        </span>
+      );
+      i = j;
+      continue;
+    }
+    // Numbers
+    if (/[0-9]/.test(line[i]) && (i === 0 || !/\w/.test(line[i - 1]))) {
+      let j = i + 1;
+      while (j < line.length && /[0-9._LlFf]/.test(line[j])) j++;
+      tokens.push(
+        <span key={key++} style={{ color: "var(--c-teal)" }}>
+          {line.slice(i, j)}
+        </span>
+      );
+      i = j;
+      continue;
+    }
+    // Identifiers / keywords / types / method calls
+    if (/[A-Za-z_$]/.test(line[i])) {
+      let j = i + 1;
+      while (j < line.length && /[A-Za-z0-9_$]/.test(line[j])) j++;
+      const word = line.slice(i, j);
+      const nextNonSpace = line.slice(j).match(/^\s*\(/);
+
+      if (JAVA_KEYWORDS.has(word)) {
+        tokens.push(
+          <span key={key++} className="font-medium" style={{ color: "var(--c-orange)" }}>
+            {word}
+          </span>
+        );
+      } else if (nextNonSpace) {
+        tokens.push(
+          <span key={key++} style={{ color: "var(--c-amber)" }}>
+            {word}
+          </span>
+        );
+      } else if (/^[A-Z]/.test(word)) {
+        tokens.push(
+          <span key={key++} style={{ color: "var(--c-sky)" }}>
+            {word}
+          </span>
+        );
+      } else {
+        tokens.push(
+          <span key={key++} className="text-ink">
+            {word}
+          </span>
+        );
+      }
+      i = j;
+      continue;
+    }
+
+    // Punctuation & whitespace
+    let j = i + 1;
+    while (
+      j < line.length &&
+      !/[A-Za-z0-9_$"'@/]/.test(line[j])
+    ) {
+      j++;
+    }
+    tokens.push(
+      <span key={key++} className="text-ink-2">
+        {line.slice(i, j)}
+      </span>
+    );
+    i = j;
+  }
+
+  return tokens.length > 0 ? tokens : [" "];
+}
+
+export function CodeViewer({
+  snippet,
+  highlightStart,
+  highlightEnd,
+}: {
+  snippet: string;
+  highlightStart?: number;
+  highlightEnd?: number;
+}) {
+  const codeFontSize = useWorkspaceStore(s => s.codeFontSize);
+  const codeWrap = useWorkspaceStore(s => s.codeWrap);
+  const rows = useMemo(() => {
+  const state = { blockComment: false, textBlock: false };
+  return snippet.split("\n").map((raw, idx) => {
+    const match = raw.match(/^\s*(\d+)\s*\|\s?(.*)$/);
+    if (match) {
+      return {
+        lineNum: Number.parseInt(match[1], 10),
+        code: highlightJavaLine(match[2], state),
+      };
+    }
+    return {
+      lineNum: idx + 1,
+      code: highlightJavaLine(raw, state),
+    };
+  });
+  }, [snippet]);
+
+  return (
+    <div
+      className="overflow-x-auto rounded-lg font-mono text-[11.5px] leading-[1.6]"
+      style={{ background: "var(--field)", border: "1px solid var(--line)", fontSize: codeFontSize }}
+    >
+      <div className={codeWrap ? "py-2" : "min-w-max py-2"}>
+        {rows.map((row) => {
+          const isHighlighted =
+            highlightStart !== undefined &&
+            highlightEnd !== undefined &&
+            row.lineNum >= highlightStart &&
+            row.lineNum <= highlightEnd;
+          return (
+            <div
+              key={row.lineNum}
+              className="flex px-3"
+              style={{
+                background: isHighlighted ? "var(--select)" : "transparent",
+              }}
+            >
+              <span
+                className="mr-3 w-9 shrink-0 select-none text-right tabular-nums text-ink-3"
+                style={{
+                  borderRight: "1px solid var(--line)",
+                  paddingRight: 8,
+                }}
+              >
+                {row.lineNum}
+              </span>
+              <span className={codeWrap ? "min-w-0 whitespace-pre-wrap break-all" : "whitespace-pre"}>{row.code}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,338 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+/* ==========================================================================
+   GRAPHO DESIGN TOKENS
+   One source of truth. Components never use raw hex; they use these tokens
+   (via Tailwind utilities such as bg-island / text-ink-2, or the component
+   classes below). New screens inherit theme, color and iconography for free.
+   ========================================================================== */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bed: #121418;
+  --island: rgba(30, 33, 40, 0.86);
+  --island-solid: #1e2128;
+  --island-2: #262a33;
+  --raised: #2c313b;
+  --raised-hover: #363c49;
+  --field: #171a20;
+  --line: rgba(255, 255, 255, 0.075);
+  --line-strong: rgba(255, 255, 255, 0.14);
+  --dot: rgba(255, 255, 255, 0.035);
+  --canvas-dot: rgba(255, 255, 255, 0.075);
+
+  --ink: #e9ebf0;
+  --ink-2: #a6acb9;
+  --ink-3: #757c8b;
+
+  --accent: #4f8cff;
+  --accent-hover: #6a9dff;
+  --accent-ink: #0b1220;
+  --accent-soft: rgba(79, 140, 255, 0.24);
+  --select: rgba(79, 140, 255, 0.2);
+
+  --c-sky: #5aa7ff;
+  --c-jade: #43c59a;
+  --c-violet: #a18bff;
+  --c-amber: #eab04a;
+  --c-rose: #f0768a;
+  --c-teal: #42c3cf;
+  --c-orange: #f2905a;
+  --c-orchid: #d27be0;
+
+  --shadow-island: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bed: #e3e7ee;
+  --island: rgba(251, 252, 254, 0.88);
+  --island-solid: #fbfcfe;
+  --island-2: #f0f2f7;
+  --raised: #ffffff;
+  --raised-hover: #f2f4f9;
+  --field: #ffffff;
+  --line: rgba(20, 28, 45, 0.09);
+  --line-strong: rgba(20, 28, 45, 0.18);
+  --dot: rgba(20, 28, 45, 0.055);
+  --canvas-dot: rgba(20, 28, 45, 0.12);
+
+  --ink: #1a2030;
+  --ink-2: #4b5468;
+  --ink-3: #7b8497;
+
+  --accent: #2f6df0;
+  --accent-hover: #4a82f5;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(47, 109, 240, 0.18);
+  --select: rgba(47, 109, 240, 0.13);
+
+  --c-sky: #2f7fe0;
+  --c-jade: #1f9d74;
+  --c-violet: #7a5ce6;
+  --c-amber: #c98a14;
+  --c-rose: #d94862;
+  --c-teal: #1f9aa8;
+  --c-orange: #de6d2c;
+  --c-orchid: #b04fc0;
+
+  --shadow-island: 0 1px 0 rgba(255, 255, 255, 0.7) inset, 0 6px 18px rgba(30, 45, 80, 0.1);
+  --shadow-pop: 0 12px 28px rgba(30, 45, 80, 0.2);
+}
+
+@theme inline {
+  --color-bed: var(--bed);
+  --color-island: var(--island);
+  --color-island-solid: var(--island-solid);
+  --color-island-2: var(--island-2);
+  --color-raised: var(--raised);
+  --color-raised-hover: var(--raised-hover);
+  --color-field: var(--field);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-sky: var(--c-sky);
+  --color-jade: var(--c-jade);
+  --color-violet: var(--c-violet);
+  --color-amber: var(--c-amber);
+  --color-rose: var(--c-rose);
+  --color-teal: var(--c-teal);
+  --color-orange: var(--c-orange);
+  --color-orchid: var(--c-orchid);
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: var(--line);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    color: var(--ink);
+    background-color: var(--bed);
+    background-image: radial-gradient(circle at 1px 1px, var(--dot) 1px, transparent 0);
+    background-size: 22px 22px;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  ::selection {
+    background: var(--accent-soft);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 9px;
+    height: 9px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--line-strong);
+    border-radius: 6px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--ink-3);
+    background-clip: padding-box;
+    border: 2px solid transparent;
+  }
+}
+
+/* ---------------------------- Component patterns --------------------------- */
+
+@layer components {
+  .island {
+    background: var(--island);
+    backdrop-filter: blur(16px) saturate(120%);
+    -webkit-backdrop-filter: blur(16px) saturate(120%);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: var(--shadow-island);
+  }
+
+  .btn {
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    color: var(--ink);
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .btn:hover {
+    background: var(--raised-hover);
+  }
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .btn-primary {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-color: transparent;
+  }
+  .btn-primary:hover {
+    background: var(--accent-hover);
+  }
+  .btn-ghost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--ink-2);
+  }
+  .btn-ghost:hover {
+    background: var(--raised);
+    color: var(--ink);
+  }
+  .btn-icon {
+    width: 28px;
+    padding: 0;
+  }
+
+  .input {
+    width: 100%;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    color: var(--ink);
+    background: var(--field);
+    border: 1px solid var(--line-strong);
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .input::placeholder {
+    color: var(--ink-3);
+  }
+  .input:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--ink-2);
+    background: var(--island-2);
+    border: 1px solid var(--line);
+    white-space: nowrap;
+  }
+
+  .tab {
+    height: 100%;
+    padding: 0 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-2);
+    border-bottom: 2px solid transparent;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color 0.15s, background 0.15s;
+  }
+  .tab:hover {
+    color: var(--ink);
+    background: var(--select);
+  }
+  .tab[aria-selected="true"] {
+    color: var(--ink);
+    border-bottom-color: var(--accent);
+  }
+
+  .row {
+    border-radius: 8px;
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+  .row:hover {
+    background: var(--raised);
+  }
+  .row[aria-selected="true"] {
+    background: var(--select);
+  }
+
+  .panel-title {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--ink-2);
+  }
+}
+
+/* ------------------------------- React Flow -------------------------------- */
+
+.react-flow {
+  --xy-background-color: transparent;
+}
+.react-flow__background circle,
+.react-flow__background path {
+  fill: var(--canvas-dot);
+}
+.react-flow__controls {
+  background: var(--island-solid) !important;
+  border: 1px solid var(--line-strong) !important;
+  border-radius: 8px !important;
+  box-shadow: var(--shadow-pop) !important;
+  overflow: hidden;
+}
+.react-flow__controls-button {
+  background: var(--island-solid) !important;
+  border-bottom: 1px solid var(--line) !important;
+  fill: var(--ink-2) !important;
+  color: var(--ink-2) !important;
+}
+.react-flow__controls-button:hover {
+  background: var(--raised-hover) !important;
+  fill: var(--ink) !important;
+}
+.react-flow__attribution {
+  display: none;
+}

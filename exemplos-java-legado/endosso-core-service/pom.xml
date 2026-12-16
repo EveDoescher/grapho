@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>br.com.seguradora.legado</groupId>
+    <artifactId>endosso-core-service</artifactId>
+    <version>1.4.2-SNAPSHOT</version>
+    <packaging>jar</packaging>
+    <name>endosso-core-service</name>
+
+    <properties>
+        <maven.compiler.source>1.7</maven.compiler.source>
+        <maven.compiler.target>1.7</maven.compiler.target>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>br.com.seguradora.legado</groupId>
+            <artifactId>mainframe-cics-connector</artifactId>
+            <version>1.0.9</version>
+        </dependency>
+    </dependencies>
+</project>
