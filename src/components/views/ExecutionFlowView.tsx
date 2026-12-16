@@ -36,12 +36,8 @@ import {
   FileJson2,
   GitFork,
   Maximize2,
-  PanelLeftClose,
-  PanelLeftOpen,
   RotateCcw,
-  Search,
   Split,
-  Waypoints,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import {
@@ -222,7 +218,7 @@ const FlowEntryNode = memo(function FlowEntryNode({
                 }}
               >
                 <FileJson2 size={12} style={{ color: "var(--c-amber)" }} />
-                Gerar / Validar Massa
+                Gerar e verificar dados de teste
               </button>
             )}
           </div>
@@ -1577,8 +1573,6 @@ function FlowchartCanvasInner({
    ============================================================================ */
 
 interface SavedFlowView {
-  pickerOpen: boolean;
-  epFilter: string;
   perspective: FlowPerspective;
   direction: FlowDirection;
   collapsedIds: string[];
@@ -1598,13 +1592,10 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
   const snapshot = useWorkspaceStore((s) => s.activeSnapshot);
   const selectedSymbolId = useWorkspaceStore((s) => s.flowRootSymbolId ?? s.selectedSymbolId);
   const selectedMethodName = useWorkspaceStore((s) => s.flowRootMethodName);
-  const selectSymbol = useWorkspaceStore((s) => s.selectSymbol);
 
   const inspectSymbol = useWorkspaceStore((s) => s.inspectSymbol);
 
   const saved = savedFlowViews.get(viewKey);
-  const [pickerOpen, setPickerOpen] = useState(saved?.pickerOpen ?? true);
-  const [epFilter, setEpFilter] = useState(saved?.epFilter ?? "");
   const [perspective, setPerspective] = useState<FlowPerspective>(saved?.perspective ?? "flowchart");
   const [direction, setDirection] = useState<FlowDirection>(saved?.direction ?? "RIGHT");
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set(saved?.collapsedIds));
@@ -1660,9 +1651,9 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
   }, [viewKey]);
 
   useEffect(() => {
-    savedFlowViews.set(viewKey, { pickerOpen, epFilter, perspective, direction, collapsedIds: [...collapsedIds], activeStepIdx });
+    savedFlowViews.set(viewKey, { perspective, direction, collapsedIds: [...collapsedIds], activeStepIdx });
     if (savedFlowViews.size > 50) savedFlowViews.delete(savedFlowViews.keys().next().value!);
-  }, [viewKey, pickerOpen, epFilter, perspective, direction, collapsedIds, activeStepIdx]);
+  }, [viewKey, perspective, direction, collapsedIds, activeStepIdx]);
 
   const toggleCollapse = useCallback((treeNodeId: string) => {
     setCollapsedIds((prev) => {
@@ -1682,17 +1673,6 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
     setCollapsedIds(ids);
   }, [rootTree]);
 
-  const filteredEntries = useMemo(() => {
-    const q = epFilter.trim().toLowerCase();
-    if (!q) return entryPoints;
-    return entryPoints.filter(
-      (ep) =>
-        ep.title.toLowerCase().includes(q) ||
-        ep.symbol.name.toLowerCase().includes(q) ||
-        ep.method.name.toLowerCase().includes(q)
-    );
-  }, [entryPoints, epFilter]);
-
   const playbackSteps = perspective === "sequence" ? sequence?.steps ?? [] : walkSteps;
   const stepTo = (nextIdx: number) => {
     if (playbackSteps.length === 0) return;
@@ -1710,52 +1690,25 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
           Nenhum fluxo carregado neste ambiente
         </div>
         <p className="m-0 mt-1 max-w-[380px] text-[12px] text-ink-2">
-          Adicione ao menos um projeto ao ambiente para explorar fluxos de execucao ponta a ponta.
+          Escolha uma entrada ou método no explorador para visualizar as chamadas identificadas no código.
         </p>
       </div>
     );
   }
 
   const rootSymbol = rootTree.symbol;
-  const selectableMethods = rootSymbol.methods;
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Top Canvas Command Bar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-island-2/70 px-3.5 py-2 select-none">
         <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon !h-7 !w-7"
-            title={pickerOpen ? "Recolher seletor de fluxos" : "Abrir seletor de fluxos"}
-            onClick={() => setPickerOpen(!pickerOpen)}
-          >
-            {pickerOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
-          </button>
-
           <SymbolIcon kind={rootSymbol.kind} size={18} />
           <span className="truncate text-[13px] font-semibold text-ink">
             {rootSymbol.name}
           </span>
 
-          {selectableMethods.length > 0 && (
-            <select
-              aria-label="Selecionar metodo do fluxo"
-              className="input !h-7 !w-auto max-w-[230px] !py-0 font-mono !text-[11.5px]"
-              value={rootTree.method?.name ?? ""}
-              onChange={(e) => selectSymbol(rootSymbol.id, e.target.value)}
-            >
-              {selectableMethods.map((m) => (
-                <option key={m.id} value={m.name}>
-                  {m.httpMethod
-                    ? `[${m.httpMethod}] ${m.name}()`
-                    : m.soapOperation
-                    ? `[SOAP] ${m.name}()`
-                    : `${m.name}()`}
-                </option>
-              ))}
-            </select>
-          )}
+          {rootTree.method && <span className="truncate text-[12px] text-ink-2">· {rootTree.method.name}()</span>}
         </div>
 
         {/* Center: Step-by-Step Camera Player */}
@@ -1888,89 +1841,6 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
       </details>
       {/* Main Split: Collapsible Entrypoint Rail + Spatial Canvas */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {pickerOpen && (
-          <aside className="flex w-[256px] shrink-0 flex-col border-r border-line bg-island-solid/75">
-            <div className="border-b border-line p-2.5">
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="panel-title flex items-center gap-1.5">
-                  <Waypoints size={13} style={{ color: "var(--c-jade)" }} />
-                  Portas de Entrada ({entryPoints.length})
-                </span>
-              </div>
-              <div className="relative">
-                <Search
-                  size={13}
-                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3"
-                />
-                <input
-                  type="search"
-                  className="input !h-7 !text-[11.5px]"
-                  style={{ paddingLeft: 28 }}
-                  placeholder="Filtrar endpoint..."
-                  value={epFilter}
-                  onChange={(e) => setEpFilter(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="flex-1 space-y-1 overflow-y-auto p-2">
-              {filteredEntries.length === 0 ? (
-                <div className="p-3 text-[11.5px] text-ink-3">
-                  Nenhum endpoint encontrado. Voce tambem pode selecionar qualquer classe na barra lateral.
-                </div>
-              ) : (
-                filteredEntries.map((ep) => {
-                  const selected =
-                    ep.symbol.id === rootSymbol.id &&
-                    ep.method.name === rootTree.method?.name;
-                  const vColor =
-                    ep.protocol === "REST"
-                      ? `var(--c-${verbAccent(ep.method.httpMethod)})`
-                      : "var(--c-sky)";
-
-                  return (
-                    <button
-                      key={ep.key}
-                      type="button"
-                      onClick={() => selectSymbol(ep.symbol.id, ep.method.name)}
-                      className="w-full cursor-pointer rounded-xl border p-2 text-left transition-colors"
-                      style={{
-                        background: selected ? "var(--select)" : "var(--field)",
-                        borderColor: selected ? vColor : "var(--line)",
-                      }}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className="rounded px-1.5 py-0.5 font-mono text-[9.5px] font-bold"
-                          style={{
-                            color: vColor,
-                            background: `color-mix(in srgb, ${vColor} 16%, transparent)`,
-                          }}
-                        >
-                          {ep.protocol === "REST"
-                            ? ep.method.httpMethod ?? "HTTP"
-                            : "SOAP"}
-                        </span>
-                        <span className="truncate font-mono text-[10.5px] text-ink-3">
-                          {ep.symbol.projectName}
-                        </span>
-                      </div>
-                      <div className="mt-1 break-words font-mono text-[11.5px] font-semibold text-ink">
-                        {ep.protocol === "REST"
-                          ? ep.method.routePath ?? ep.title
-                          : ep.title}
-                      </div>
-                      <div className="mt-0.5 truncate text-[10.5px] text-ink-3">
-                        {ep.symbol.name}.{ep.method.name}()
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </aside>
-        )}
-
         <div className="relative min-w-0 flex-1">
           {perspective === "flowchart" ? (
             <ReactFlowProvider>

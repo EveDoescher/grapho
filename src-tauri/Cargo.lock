@@ -1127,6 +1127,7 @@ dependencies = [
 name = "grapho"
 version = "0.1.0"
 dependencies = [
+ "dunce",
  "rayon",
  "roxmltree",
  "rusqlite",

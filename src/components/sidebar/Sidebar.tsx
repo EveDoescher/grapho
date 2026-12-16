@@ -5,13 +5,10 @@ import {
   Database,
   Folder,
   FolderOpen,
-  FolderPlus,
-  GitFork,
-  Orbit,
   Search,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
-import { indexSymbols, listEntryPoints } from "../../lib/flowModel";
+import { indexSymbols, listEntryPoints, LAYERS, layerOf } from "../../lib/flowModel";
 import { LanguageIcon, TechIconOnly } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
 import { BoundaryIcon } from "../icons/EnvIcons";
@@ -27,20 +24,21 @@ const HTTP_COLORS: Record<string, string> = {
 
 export function Sidebar({ width }: { width: number }) {
   const snapshot = useWorkspaceStore((s) => s.activeSnapshot);
-  const railSection = useWorkspaceStore((s) => s.railSection);
+  const activeTab = useWorkspaceStore((s) => s.activeTab);
+  const inspectSymbol = useWorkspaceStore((s) => s.inspectSymbol);
+  const railSection = activeTab === "projects" ? "projects" : activeTab === "systems" ? "boundaries" : activeTab === "entrypoints" || activeTab === "flow" ? "entrypoints" : "classes";
   const searchQuery = useWorkspaceStore((s) => s.searchQuery);
   const filterProjectId = useWorkspaceStore((s) => s.filterProjectId);
   const selectedSymbolId = useWorkspaceStore((s) => s.selectedSymbolId);
   const selectedMethodName = useWorkspaceStore((s) => s.selectedMethodName);
-  const isIndexing = useWorkspaceStore((s) => s.isIndexing);
+  const lastEntry = useWorkspaceStore((s) => s.lastEntry);
+  const showSupportLayer = useWorkspaceStore((s) => s.showSupportLayer);
 
   const setSearchQuery = useWorkspaceStore((s) => s.setSearchQuery);
   const setFilterProjectId = useWorkspaceStore((s) => s.setFilterProjectId);
   const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
-  const promptAndAddProject = useWorkspaceStore((s) => s.promptAndAddProject);
-  const setActiveTab = useWorkspaceStore((s) => s.setActiveTab);
 
-  const [closedGroups, setClosedGroups] = useState<Set<string>>(new Set());
+  const [closedGroups, setClosedGroups] = useState<Set<string>>(() => new Set((snapshot?.projects ?? []).map(project => `proj-${project.id}`)));
 
   const toggleGroup = (key: string) =>
     setClosedGroups((prev) => {
@@ -76,13 +74,16 @@ export function Sidebar({ width }: { width: number }) {
 
   // 1. Projects -> Packages -> Symbols tree
   const projectPackagesTree = useMemo(() => {
-    return projects.map((proj) => {
+    return projects.filter(proj => filterProjectId === null || proj.id === filterProjectId).map((proj) => {
       const pSyms = symbols.filter(
         (s) =>
           s.projectId === proj.id &&
           (!q ||
+            proj.name.toLowerCase().includes(q) ||
             s.name.toLowerCase().includes(q) ||
-            s.packageName.toLowerCase().includes(q))
+            s.packageName.toLowerCase().includes(q) ||
+            s.methods.some(method => method.name.toLowerCase().includes(q)) ||
+            s.fields.some(field => field.name.toLowerCase().includes(q)))
       );
       const pkgMap = new Map<string, SymbolRecord[]>();
       for (const s of pSyms) {
@@ -94,7 +95,7 @@ export function Sidebar({ width }: { width: number }) {
       const packages = [...pkgMap.entries()].sort((a, b) => a[0].localeCompare(b[0]));
       return { proj, packages };
     });
-  }, [projects, symbols, q]);
+  }, [projects, symbols, q, filterProjectId]);
 
   // 2. Entrypoints separated by protocol (REST vs SOAP)
   const { restEndpoints, soapEndpoints } = useMemo(() => {
@@ -117,56 +118,13 @@ export function Sidebar({ width }: { width: number }) {
 
   // 3. Symbols grouped strictly by architectural nature (never mixing unrelated items)
   const natureGroups = useMemo(() => {
-    const groups: { key: string; label: string; color: string; items: SymbolRecord[] }[] = [
-      {
-        key: "services",
-        label: "Services & Regras",
-        color: "violet",
-        items: scopedSymbols.filter(
-          (s) => s.stereotype === "SERVICE" && s.kind !== "Interface"
-        ),
-      },
-      {
-        key: "interfaces",
-        label: "Interfaces & Contratos",
-        color: "jade",
-        items: scopedSymbols.filter((s) => s.kind === "Interface"),
-      },
-      {
-        key: "controllers",
-        label: "Controllers & Endpoints",
-        color: "sky",
-        items: scopedSymbols.filter(
-          (s) =>
-            (s.stereotype === "REST" || s.stereotype === "SOAP") &&
-            s.kind !== "Interface"
-        ),
-      },
-      {
-        key: "components",
-        label: "Componentes & Classes",
-        color: "sky",
-        items: scopedSymbols.filter(
-          (s) => s.stereotype === "CLASS" && s.kind !== "Interface"
-        ),
-      },
-      {
-        key: "models",
-        label: "Modelos & Payloads (DTO)",
-        color: "amber",
-        items: scopedSymbols.filter(
-          (s) => s.stereotype === "PAYLOAD" && s.kind !== "Interface"
-        ),
-      },
-      {
-        key: "errors",
-        label: "Excecoes & Falhas",
-        color: "rose",
-        items: scopedSymbols.filter((s) => s.stereotype === "ERROR"),
-      },
+    const groups = [
+      { key: "classes", label: "Classes", color: "sky", items: scopedSymbols.filter(symbol => symbol.kind !== "Interface") },
+      { key: "interfaces", label: "Interfaces", color: "jade", items: scopedSymbols.filter(symbol => symbol.kind === "Interface") },
     ];
+    if (activeTab === "layers") return LAYERS.filter(layer => showSupportLayer || layer.key !== "support").map(layer => ({ key: layer.key, label: layer.label, color: layer.color, items: scopedSymbols.filter(symbol => layerOf(symbol.stereotype) === layer.key) })).filter(group => group.items.length > 0);
     return groups.filter((g) => g.items.length > 0);
-  }, [scopedSymbols]);
+  }, [scopedSymbols, activeTab, showSupportLayer]);
 
   // 4. External boundaries & DB resources separated by nature
   const { cicsTargets, externalApis, sqlTables, daoClasses } = useMemo(() => {
@@ -190,10 +148,10 @@ export function Sidebar({ width }: { width: number }) {
   }, [boundaries, scopedSymbols, filterProjectId, q]);
 
   const titles = {
-    projects: "Explorador de Projetos",
-    entrypoints: "Entradas & Fluxos",
-    classes: "Componentes por Natureza",
-    boundaries: "Integracoes & Dados",
+    projects: "Projetos e código",
+    entrypoints: activeTab === "flow" ? "Entradas e métodos" : "Entradas por protocolo",
+    classes: activeTab === "layers" ? "Elementos por camada" : "Classes e interfaces",
+    boundaries: "Projetos e integrações",
   } as const;
 
   const renderSymbolRow = (sym: SymbolRecord, indentClass = "ml-3") => {
@@ -201,35 +159,20 @@ export function Sidebar({ width }: { width: number }) {
     return (
       <div
         key={sym.id}
-        aria-selected={selected}
+        data-selected={selected || undefined}
         className={`row group flex items-center justify-between gap-1.5 px-2 py-1.5 ${indentClass}`}
       >
         <button
           type="button"
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
-          onClick={() => focusSymbolInTab(sym.id, "class-diagram")}
+          aria-current={selected ? "true" : undefined}
+          onClick={() => activeTab === "class-diagram" ? focusSymbolInTab(sym.id, "class-diagram", null, false) : inspectSymbol(sym.id, null)}
         >
           <SymbolIcon kind={sym.kind} size={16} />
           <span className="truncate text-[12px] font-medium text-ink">{sym.name}</span>
         </button>
-        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon !h-5 !w-5"
-            title="Fluxo de execucao"
-            onClick={() => focusSymbolInTab(sym.id, "flow")}
-          >
-            <GitFork size={12} style={{ color: "var(--c-jade)" }} />
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon !h-5 !w-5"
-            title="Diagrama de classes"
-            onClick={() => focusSymbolInTab(sym.id, "class-diagram")}
-          >
-            <Orbit size={12} style={{ color: "var(--c-violet)" }} />
-          </button>
-        </div>
+        {selected && activeTab !== "class-diagram" && <button type="button" className="btn btn-ghost !h-6 !px-2 !text-[10px]" onClick={() => focusSymbolInTab(sym.id, "class-diagram", null)}>Abrir classe</button>}
+
       </div>
     );
   };
@@ -237,12 +180,12 @@ export function Sidebar({ width }: { width: number }) {
   return (
     <aside
       style={{ width }}
-      className="island flex h-full shrink-0 flex-col overflow-hidden select-none"
+      className="workspace-explorer island flex h-full shrink-0 flex-col overflow-hidden select-none"
     >
       {/* Header + Optional Project Scope Filter */}
       <div className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-line px-3">
         <span className="panel-title truncate">{titles[railSection]}</span>
-        {projects.length > 1 && (
+        {projects.length > 1 && activeTab !== "systems" && (
           <select
             aria-label="Filtrar projeto"
             value={filterProjectId ?? ""}
@@ -261,6 +204,7 @@ export function Sidebar({ width }: { width: number }) {
         )}
       </div>
 
+      <p className="m-0 border-b border-line px-3 py-2 text-[11px] leading-relaxed text-ink-2">{activeTab === "projects" ? "Explore pacotes e selecione um elemento para ver os detalhes." : activeTab === "systems" ? "Escolha um projeto e expanda os grupos para ver referências." : activeTab === "entrypoints" ? "Selecione uma entrada para examinar seu contrato nesta visão." : activeTab === "flow" ? "Selecione uma entrada ou método para acompanhar seu fluxo." : activeTab === "layers" ? "Selecione um elemento para destacá-lo nas camadas." : "Selecione uma classe para abrir seu diagrama."}</p>
       {/* Filter Bar */}
       <div className="shrink-0 border-b border-line p-2">
         <div className="relative">
@@ -271,10 +215,10 @@ export function Sidebar({ width }: { width: number }) {
           />
           <input
             type="search"
-            aria-label="Filtrar catalogo"
+            aria-label="Filtrar itens do explorador"
             className="input !h-7"
             style={{ paddingLeft: 30 }}
-            placeholder="Filtrar elementos..."
+            placeholder="Filtrar nesta lista..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -283,27 +227,21 @@ export function Sidebar({ width }: { width: number }) {
 
       {/* Tree Body */}
       <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        {q && <button type="button" className="btn btn-ghost mb-2 w-full justify-start" onClick={() => setSearchQuery("")}>Limpar filtro: {searchQuery}</button>}
         {/* 1. PROJECTS & PACKAGES TREE */}
         {railSection === "projects" && (
           <div className="space-y-1">
-            <button
-              type="button"
-              className="btn mb-1.5 w-full"
-              onClick={promptAndAddProject}
-              disabled={isIndexing}
-            >
-              <FolderPlus size={14} strokeWidth={1.8} />
-              {isIndexing ? "Indexando..." : "Adicionar projeto"}
-            </button>
-
+            {projectPackagesTree.length === 0 && <p className="m-0 px-3 py-2 text-[12px] text-ink-2">Nenhum projeto neste filtro. Use “Adicionar projeto” no topo ou limpe o filtro.</p>}
             {projectPackagesTree.map(({ proj, packages }) => {
-              const projClosed = closedGroups.has(`proj-${proj.id}`);
+              const projClosed = closedGroups.has(`proj-${proj.id}`) && !q;
               return (
                 <div key={proj.id} className="rounded-lg border border-line bg-island-2/40 p-1">
                   <div className="flex items-center gap-1.5 px-1.5 py-1.5">
                     <button
                       type="button"
                       className="btn btn-ghost btn-icon !h-5 !w-5 shrink-0"
+                      aria-label={`${projClosed ? "Expandir" : "Recolher"} projeto ${proj.name}`}
+                      aria-expanded={!projClosed}
                       onClick={() => toggleGroup(`proj-${proj.id}`)}
                     >
                       {projClosed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
@@ -316,12 +254,8 @@ export function Sidebar({ width }: { width: number }) {
                     <button
                       type="button"
                       className="min-w-0 flex-1 cursor-pointer text-left"
-                      onClick={() => {
-                        setFilterProjectId(
-                          filterProjectId === proj.id ? null : proj.id
-                        );
-                        setActiveTab("systems");
-                      }}
+                      onClick={() => setFilterProjectId(filterProjectId === proj.id ? null : proj.id)}
+                      aria-pressed={filterProjectId === proj.id}
                     >
                       <div className="truncate text-[12.5px] font-semibold text-ink">
                         {proj.name}
@@ -335,6 +269,7 @@ export function Sidebar({ width }: { width: number }) {
                     </button>
                   </div>
 
+                  {!projClosed && packages.length === 0 && <p className="m-0 px-3 py-2 text-[11px] text-ink-2">{q ? "Nenhum pacote ou classe corresponde à busca." : "Nenhuma estrutura indexada neste projeto."}</p>}
                   {!projClosed && (
                     <div className="mt-0.5 space-y-0.5 pl-2">
                       {packages.map(([pkgName, pkgSymbols]) => {
@@ -375,6 +310,7 @@ export function Sidebar({ width }: { width: number }) {
         {/* 2. ENTRYPOINTS & IDENTIFIED FLOWS */}
         {railSection === "entrypoints" && (
           <div className="space-y-2">
+            {restEndpoints.length + soapEndpoints.length === 0 && <p className="m-0 px-3 py-2 text-[12px] text-ink-2">{q ? "Nenhuma entrada corresponde ao filtro." : "Nenhuma entrada HTTP ou SOAP foi identificada."}</p>}
             {/* REST Group */}
             <div>
               <button
@@ -400,15 +336,15 @@ export function Sidebar({ width }: { width: number }) {
                     const verb = ep.method.httpMethod ?? "HTTP";
                     const vColor = HTTP_COLORS[verb] ?? "jade";
                     const selected =
-                      selectedSymbolId === ep.symbol.id &&
-                      selectedMethodName === ep.method.name;
+                      (activeTab === "entrypoints" && lastEntry && snapshot && lastEntry.environmentId === snapshot.environment.id ? lastEntry.symbolId : selectedSymbolId) === ep.symbol.id &&
+                      (activeTab === "entrypoints" && lastEntry && snapshot && lastEntry.environmentId === snapshot.environment.id ? lastEntry.methodName : selectedMethodName) === ep.method.name;
                     return (
                       <button
                         key={ep.key}
                         type="button"
-                        aria-selected={selected}
+                        aria-pressed={selected}
                         onClick={() =>
-                          focusSymbolInTab(ep.symbol.id, "flow", ep.method.name)
+                          focusSymbolInTab(ep.symbol.id, activeTab === "entrypoints" ? "entrypoints" : "flow", ep.method.name, false)
                         }
                         className="row w-full px-2 py-1.5 text-left"
                       >
@@ -459,15 +395,15 @@ export function Sidebar({ width }: { width: number }) {
                 <div className="mt-0.5 space-y-0.5 pl-2">
                   {soapEndpoints.map((ep) => {
                     const selected =
-                      selectedSymbolId === ep.symbol.id &&
-                      selectedMethodName === ep.method.name;
+                      (activeTab === "entrypoints" && lastEntry && snapshot && lastEntry.environmentId === snapshot.environment.id ? lastEntry.symbolId : selectedSymbolId) === ep.symbol.id &&
+                      (activeTab === "entrypoints" && lastEntry && snapshot && lastEntry.environmentId === snapshot.environment.id ? lastEntry.methodName : selectedMethodName) === ep.method.name;
                     return (
                       <button
                         key={ep.key}
                         type="button"
-                        aria-selected={selected}
+                        aria-pressed={selected}
                         onClick={() =>
-                          focusSymbolInTab(ep.symbol.id, "flow", ep.method.name)
+                          focusSymbolInTab(ep.symbol.id, activeTab === "entrypoints" ? "entrypoints" : "flow", ep.method.name, false)
                         }
                         className="row w-full px-2 py-1.5 text-left"
                       >
@@ -497,6 +433,7 @@ export function Sidebar({ width }: { width: number }) {
           </div>
         )}
 
+        {activeTab === "flow" && <section className="mt-3 border-t border-line pt-3"><h3 className="panel-title px-2">Outros métodos</h3><p className="m-0 px-2 py-1 text-[11px] leading-relaxed text-ink-3">Expanda uma classe para escolher um método que não é uma entrada.</p>{scopedSymbols.map(sym => ({ sym, methods: sym.methods.filter(method => !method.httpMethod && !method.soapOperation && (!q || `${sym.name} ${method.name}`.toLowerCase().includes(q))) })).filter(group => group.methods.length > 0).map(({sym, methods}) => <details key={sym.id} open={q ? true : undefined} className="group mt-1"><summary className="row flex cursor-pointer items-center gap-2 px-2 py-1.5 text-[11px] font-semibold text-ink-2"><ChevronRight size={13} className="shrink-0 text-ink-3 transition-transform group-open:rotate-90" /><span className="min-w-0 flex-1 truncate">{sym.name}</span><span className="chip">{methods.length}</span></summary>{methods.map(method => <button key={method.id} type="button" className="row block w-full truncate px-4 py-1.5 text-left font-mono text-[11px] text-ink" onClick={() => focusSymbolInTab(sym.id, "flow", method.name, false)}>{method.name}()</button>)}</details>)}</section>}
         {/* 3. CLASSES GROUPED BY NATURE */}
         {railSection === "classes" && (
           <div className="space-y-1.5">
@@ -544,18 +481,21 @@ export function Sidebar({ width }: { width: number }) {
         {/* 4. EXTERNAL INTEGRATIONS & DATABASE RESOURCES */}
         {railSection === "boundaries" && (
           <div className="space-y-2">
+            <div className="space-y-1 border-b border-line pb-3"><div className="panel-title px-2">Projetos ({projects.length})</div>{projects.map(project => <button key={project.id} type="button" className="row flex w-full items-center gap-2 px-2 py-1.5 text-left text-[12px] text-ink" aria-pressed={filterProjectId === project.id} onClick={() => setFilterProjectId(filterProjectId === project.id ? null : project.id)}><LanguageIcon language={project.primaryLanguage} size={22} /><span className="truncate">{project.name}</span></button>)}</div>
+            {cicsTargets.length + sqlTables.length + daoClasses.length + externalApis.length === 0 && <p className="m-0 px-2 py-2 text-[12px] text-ink-2">Nenhuma integração ou recurso de dados corresponde ao filtro.</p>}
             {/* CICS / Mainframe */}
             {cicsTargets.length > 0 && (
-              <div>
-                <div className="flex items-center justify-between px-2 py-1">
-                  <span className="panel-title">Mainframe / CICS</span>
+              <details className="group" open={q ? true : undefined}>
+                <summary className="row flex cursor-pointer items-center gap-2 px-2 py-2">
+                  <ChevronRight size={13} className="shrink-0 text-ink-3 transition-transform group-open:rotate-90" />
+                  <span className="panel-title flex-1">Mainframe / CICS</span>
                   <span className="chip">{cicsTargets.length}</span>
-                </div>
+                </summary>
                 {cicsTargets.map((b) => (
                   <button
                     key={b.id}
                     type="button"
-                    onClick={() => focusSymbolInTab(b.sourceSymbolId, "flow")}
+                    onClick={() => inspectSymbol(b.sourceSymbolId, null)}
                     className="row flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
                   >
                     <BoundaryIcon kind="CICS" size={15} />
@@ -569,21 +509,22 @@ export function Sidebar({ width }: { width: number }) {
                     </div>
                   </button>
                 ))}
-              </div>
+              </details>
             )}
 
             {/* SQL Tables */}
             {sqlTables.length > 0 && (
-              <div>
-                <div className="flex items-center justify-between px-2 py-1">
-                  <span className="panel-title">Tabelas &amp; Queries SQL</span>
+              <details className="group" open={q ? true : undefined}>
+                <summary className="row flex cursor-pointer items-center gap-2 px-2 py-2">
+                  <ChevronRight size={13} className="shrink-0 text-ink-3 transition-transform group-open:rotate-90" />
+                  <span className="panel-title flex-1">Tabelas mencionadas</span>
                   <span className="chip">{sqlTables.length}</span>
-                </div>
+                </summary>
                 {sqlTables.map((b) => (
                   <button
                     key={b.id}
                     type="button"
-                    onClick={() => focusSymbolInTab(b.sourceSymbolId, "flow")}
+                    onClick={() => inspectSymbol(b.sourceSymbolId, null)}
                     className="row flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
                   >
                     <Database size={14} style={{ color: "var(--c-teal)" }} className="shrink-0" />
@@ -597,32 +538,34 @@ export function Sidebar({ width }: { width: number }) {
                     </div>
                   </button>
                 ))}
-              </div>
+              </details>
             )}
 
             {/* DAOs / Repositories */}
             {daoClasses.length > 0 && (
-              <div>
-                <div className="flex items-center justify-between px-2 py-1">
-                  <span className="panel-title">DAOs &amp; Repositorios</span>
+              <details className="group" open={q ? true : undefined}>
+                <summary className="row flex cursor-pointer items-center gap-2 px-2 py-2">
+                  <ChevronRight size={13} className="shrink-0 text-ink-3 transition-transform group-open:rotate-90" />
+                  <span className="panel-title flex-1">Classes de acesso a dados</span>
                   <span className="chip">{daoClasses.length}</span>
-                </div>
+                </summary>
                 {daoClasses.map((sym) => renderSymbolRow(sym, "ml-1"))}
-              </div>
+              </details>
             )}
 
             {/* SOAP / REST External */}
             {externalApis.length > 0 && (
-              <div>
-                <div className="flex items-center justify-between px-2 py-1">
-                  <span className="panel-title">Contratos HTTP / SOAP</span>
+              <details className="group" open={q ? true : undefined}>
+                <summary className="row flex cursor-pointer items-center gap-2 px-2 py-2">
+                  <ChevronRight size={13} className="shrink-0 text-ink-3 transition-transform group-open:rotate-90" />
+                  <span className="panel-title flex-1">Referências HTTP / SOAP</span>
                   <span className="chip">{externalApis.length}</span>
-                </div>
+                </summary>
                 {externalApis.map((b) => (
                   <button
                     key={b.id}
                     type="button"
-                    onClick={() => focusSymbolInTab(b.sourceSymbolId, "flow")}
+                    onClick={() => inspectSymbol(b.sourceSymbolId, null)}
                     className="row flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
                   >
                     <BoundaryIcon kind={b.boundaryKind} size={15} />
@@ -636,7 +579,7 @@ export function Sidebar({ width }: { width: number }) {
                     </div>
                   </button>
                 ))}
-              </div>
+              </details>
             )}
           </div>
         )}

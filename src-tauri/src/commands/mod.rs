@@ -196,18 +196,42 @@ pub fn open_in_editor(
     executable: String, editor_kind: String, file_path: String, line: usize,
     environment_id: i64, state: State<'_, AppState>,
 ) -> Result<(), String> {
-    check_editor_executable(executable.clone())?;
     let db_path = state.db_path.lock().map_err(|_| "Falha ao acessar estado do banco".to_string())?.clone();
-    let file = std::fs::canonicalize(&file_path).map_err(|e| format!("Arquivo indisponível: {e}"))?;
+    launch_indexed_file(&db_path, environment_id, &executable, &editor_kind, &file_path, line)
+}
+
+fn launch_indexed_file(db_path: &Path, environment_id: i64, executable: &str, editor_kind: &str, file_path: &str, line: usize) -> Result<(), String> {
+    check_editor_executable(executable.to_owned())?;
+    let file = std::fs::canonicalize(file_path).map_err(|e| format!("Arquivo indisponível: {e}"))?;
     if !file.is_file() { return Err("O caminho selecionado não é um arquivo.".into()); }
-    let projects = storage::list_projects_for_env(&db_path, environment_id).map_err(|e| e.to_string())?;
+    let projects = storage::list_projects_for_env(db_path, environment_id).map_err(|e| e.to_string())?;
     if !projects.iter().filter_map(|project| std::fs::canonicalize(&project.root_path).ok()).any(|root| file.starts_with(root)) {
         return Err("O arquivo não pertence a um projeto deste ambiente.".into());
     }
+    // canonicalize produces extended-length paths on Windows. Verify ownership with
+    // that canonical path, then use its ordinary form for editor command lines.
+    let editor_file = dunce::simplified(&file);
+    let kind = effective_editor_kind(editor_kind, Path::new(executable));
     let mut command = std::process::Command::new(executable);
-    command.args(editor_arguments(&editor_kind, &file, line)?);
+    if kind == "vscode" {
+        // When Grapho is started from an Electron-based terminal, this inherited
+        // variable can make Code.exe behave as Node instead of opening its UI.
+        command.env_remove("ELECTRON_RUN_AS_NODE");
+    }
+    command.args(editor_arguments(kind, editor_file, line)?);
     command.spawn().map_err(|e| format!("Não foi possível iniciar o editor: {e}"))?;
     Ok(())
+}
+
+fn effective_editor_kind<'a>(configured: &'a str, executable: &Path) -> &'a str {
+    // A configured name is user supplied; identify well-known executables even
+    // when an existing configuration was saved with the wrong compatibility.
+    match executable.file_name().and_then(|name| name.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+        "devenv.exe" => "visualstudio",
+        "code.exe" | "code - insiders.exe" => "vscode",
+        "idea64.exe" | "idea.exe" => "intellij",
+        _ => configured,
+    }
 }
 
 fn editor_arguments(editor_kind: &str, file: &Path, line: usize) -> Result<Vec<std::ffi::OsString>, String> {
@@ -215,6 +239,7 @@ fn editor_arguments(editor_kind: &str, file: &Path, line: usize) -> Result<Vec<s
     match editor_kind {
         "vscode" => Ok(vec!["--goto".into(), format!("{}:{}:1", file.display(), line.max(1)).into()]),
         "intellij" => Ok(vec!["--line".into(), line.max(1).to_string().into(), file_arg]),
+        "visualstudio" => Ok(vec!["/Edit".into(), file_arg, "/Command".into(), format!("Edit.GoTo {}", line.max(1)).into()]),
         "custom" => Ok(vec![file_arg]),
         _ => Err("Tipo de editor não reconhecido.".into()),
     }
@@ -229,7 +254,51 @@ mod editor_tests {
         assert_eq!(editor_arguments("vscode", file, 42).unwrap(), vec!["--goto", "C:/Local Project/Example.java:42:1"]);
         assert_eq!(editor_arguments("intellij", file, 42).unwrap(), vec!["--line", "42", "C:/Local Project/Example.java"]);
         assert_eq!(editor_arguments("custom", file, 0).unwrap(), vec!["C:/Local Project/Example.java"]);
+        assert_eq!(editor_arguments("visualstudio", file, 42).unwrap(), vec!["/Edit", "C:/Local Project/Example.java", "/Command", "Edit.GoTo 42"]);
+        assert_eq!(effective_editor_kind("vscode", Path::new("C:/VS/devenv.exe")), "visualstudio");
+        assert_eq!(effective_editor_kind("custom", Path::new("C:/VS Code/Code.exe")), "vscode");
         assert!(editor_arguments("unknown", file, 1).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editor_path_drops_windows_extended_prefix_after_canonicalization() {
+        let file = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        let friendly = dunce::simplified(&file);
+        assert!(!friendly.to_string_lossy().starts_with(r"\\?\"));
+        assert!(friendly.is_file());
+    }
+
+    #[test]
+    fn launches_indexed_file_and_rejects_files_outside_the_environment() {
+        let suffix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let temp = std::env::temp_dir().join(format!("grapho-editor-integration-{suffix}"));
+        let project = temp.join("local project");
+        std::fs::create_dir_all(&project).unwrap();
+        let file = project.join("Example.java");
+        std::fs::write(&file, "class Example {} ").unwrap();
+        let helper_source = temp.join("probe.rs");
+        let executable = temp.join(if cfg!(windows) { "Code.exe" } else { "Code" });
+        std::fs::write(&helper_source, r#"fn main() { let output = std::env::current_exe().unwrap().with_extension("args"); let args: Vec<_> = std::env::args().skip(1).collect(); std::fs::write(output, args.join("\n")).unwrap(); }"#).unwrap();
+        assert!(std::process::Command::new("rustc").arg(&helper_source).arg("-o").arg(&executable).status().unwrap().success());
+        let database = temp.join("session.db");
+        storage::initialize_database(&database).unwrap();
+        let env = storage::create_environment(&database, "Test", "", "sky", "layers", 1).unwrap();
+        index_project_in_env(&database, env.id, project.clone(), &[]).unwrap();
+        let external = temp.join("outside.java");
+        std::fs::write(&external, "class Outside {} ").unwrap();
+        let executable = executable.to_string_lossy().to_string();
+        assert!(launch_indexed_file(&database, env.id, &executable, "vscode", &external.to_string_lossy(), 12).is_err());
+        launch_indexed_file(&database, env.id, &executable, "vscode", &file.to_string_lossy(), 12).unwrap();
+        let output = Path::new(&executable).with_extension("args");
+        let mut captured = None;
+        for _ in 0..100 {
+            if let Ok(args) = std::fs::read_to_string(&output) { captured = Some(args); break; }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let expected_file = std::fs::canonicalize(&file).unwrap();
+        assert_eq!(captured.expect("O editor de teste deve receber os argumentos"), format!("--goto\n{}:12:1", dunce::simplified(&expected_file).display()));
+        std::fs::remove_dir_all(&temp).unwrap();
     }
 
     #[test]

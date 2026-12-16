@@ -201,6 +201,7 @@ interface WorkspaceState {
 
   flowRootSymbolId: string | null;
   flowRootMethodName: string | null;
+  lastEntry: { environmentId: number; symbolId: string; methodName: string } | null;
   inspectSymbol: (symbolId: string, methodName?: string | null) => void;
   history: NavEntry[];
   historyIndex: number;
@@ -231,6 +232,7 @@ interface WorkspaceState {
 
   setActiveTab: (tab: WorkspaceTab) => void;
   toggleRailSection: (section: ToolRailSection) => void;
+  setLeftPanelOpen: (open: boolean) => void;
   setRightPanelOpen: (open: boolean) => void;
   setInspectorTab: (tab: InspectorTab) => void;
   setSearchQuery: (q: string) => void;
@@ -239,7 +241,8 @@ interface WorkspaceState {
   focusSymbolInTab: (
     symbolId: string,
     tab: WorkspaceTab,
-    methodName?: string | null
+    methodName?: string | null,
+    openInspector?: boolean
   ) => void;
   clearError: () => void;
 }
@@ -536,7 +539,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activeTab: "systems",
   railSection: "projects",
   leftPanelOpen: true,
-  rightPanelOpen: true,
+  rightPanelOpen: false,
   inspectorTab: "contract",
 
   commandPaletteOpen: false,
@@ -550,6 +553,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   flowRootSymbolId: null,
   flowRootMethodName: null,
+  lastEntry: null,
   inspectSymbol: (selectedSymbolId, selectedMethodName = null) => set({ selectedSymbolId, selectedMethodName, rightPanelOpen: true }),
   history: [],
   historyIndex: -1,
@@ -843,17 +847,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setActiveTab: (activeTab) => {
     const s = get();
     if (s.activeTab === activeTab) return;
-    const entry: NavEntry = {
-      tab: activeTab,
-      symbolId: s.selectedSymbolId,
-      methodName: s.selectedMethodName,
-      filterProjectId: s.filterProjectId,
-      flowRootSymbolId: s.flowRootSymbolId,
-      flowRootMethodName: s.flowRootMethodName,
-    };
-    if (activeTab === "flow") { entry.flowRootSymbolId = s.selectedSymbolId; entry.flowRootMethodName = s.selectedMethodName; }
+    const rememberedEntry = activeTab === "entrypoints" && s.lastEntry?.environmentId === s.activeSnapshot?.environment.id
+      ? s.activeSnapshot?.symbols.find(symbol => symbol.id === s.lastEntry?.symbolId && (s.filterProjectId === null || symbol.projectId === s.filterProjectId))
+      : null;
+    const entryMethod = rememberedEntry?.methods.find(method => method.name === s.lastEntry?.methodName && (method.httpMethod || method.soapOperation));
+    const selectedSymbolId = rememberedEntry && entryMethod ? rememberedEntry.id : s.selectedSymbolId;
+    const selectedMethodName = rememberedEntry && entryMethod ? entryMethod.name : s.selectedMethodName;
+    const existingRoot = s.activeSnapshot?.symbols.some(symbol => symbol.id === s.flowRootSymbolId);
+    const flowRootSymbolId = activeTab === "flow" && !existingRoot ? s.selectedSymbolId : s.flowRootSymbolId;
+    const flowRootMethodName = activeTab === "flow" && !existingRoot ? s.selectedMethodName : s.flowRootMethodName;
+    const entry: NavEntry = { tab: activeTab, symbolId: activeTab === "flow" ? flowRootSymbolId : selectedSymbolId, methodName: activeTab === "flow" ? flowRootMethodName : selectedMethodName, filterProjectId: s.filterProjectId, flowRootSymbolId, flowRootMethodName };
     const nextHist = appendHistory(s, { ...entry, inspectorTab: s.inspectorTab });
-    set({ activeTab, flowRootSymbolId: activeTab === "flow" ? s.selectedSymbolId : s.flowRootSymbolId, flowRootMethodName: activeTab === "flow" ? s.selectedMethodName : s.flowRootMethodName, history: nextHist, historyIndex: nextHist.length - 1 });
+    set({ activeTab, selectedSymbolId: entry.symbolId, selectedMethodName: entry.methodName, flowRootSymbolId, flowRootMethodName, history: nextHist, historyIndex: nextHist.length - 1 });
   },
 
   toggleRailSection: (section) => {
@@ -865,6 +870,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
+  setLeftPanelOpen: (leftPanelOpen) => set({ leftPanelOpen }),
   setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
   setInspectorTab: (inspectorTab) => set({ inspectorTab }),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
@@ -901,7 +907,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     });
   },
 
-  focusSymbolInTab: (symbolId, tab, methodName) => {
+  focusSymbolInTab: (symbolId, tab, methodName, openInspector = true) => {
     const s = get();
     const snap = s.activeSnapshot;
     const sym = snap?.symbols.find((item) => item.id === symbolId) ?? null;
@@ -925,9 +931,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       flowRootSymbolId: entry.flowRootSymbolId,
       flowRootMethodName: entry.flowRootMethodName,
       activeTab: tab,
+      lastEntry: tab === "entrypoints" && snap && resolvedMethod && sym?.methods.some(method => method.name === resolvedMethod && (method.httpMethod || method.soapOperation)) ? { environmentId: snap.environment.id, symbolId, methodName: resolvedMethod } : s.lastEntry,
       selectedSymbolId: symbolId,
       selectedMethodName: resolvedMethod,
-      rightPanelOpen: true,
+      rightPanelOpen: openInspector ? true : s.rightPanelOpen,
       history: nextHist,
       historyIndex: nextHist.length - 1,
     });

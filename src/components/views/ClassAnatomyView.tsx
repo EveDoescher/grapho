@@ -835,7 +835,6 @@ export function ClassAnatomyView() {
 function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
   const snapshot = useWorkspaceStore((s) => s.activeSnapshot);
   const selectedSymbolId = useWorkspaceStore((s) => s.selectedSymbolId);
-  const selectSymbol = useWorkspaceStore((s) => s.selectSymbol);
   const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
 
   const saved = savedClassViews.get(viewKey);
@@ -910,18 +909,7 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-island-2/70 px-4 py-2 select-none">
         <div className="flex min-w-0 items-center gap-2">
           <SymbolIcon kind={focalSymbol.kind} size={19} />
-          <select
-            aria-label="Selecionar estrutura em foco"
-            className="input !h-7 !w-auto max-w-[260px] !py-0 font-semibold !text-[12px]"
-            value={focalSymbol.id}
-            onChange={(e) => selectSymbol(e.target.value)}
-          >
-            {snapshot.symbols.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} ({s.projectName})
-              </option>
-            ))}
-          </select>
+          <span className="max-w-[260px] truncate text-[12px] font-semibold text-ink">{focalSymbol.name}</span>
 
           <button
             type="button"
@@ -951,6 +939,7 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
           <div className="flex items-center rounded-lg border border-line bg-field p-0.5">
             <button
               type="button"
+              aria-pressed={showFields}
               onClick={() => setShowFields(!showFields)}
               className="cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium transition-colors"
               style={{
@@ -962,6 +951,7 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
             </button>
             <button
               type="button"
+              aria-pressed={showMethods}
               onClick={() => setShowMethods(!showMethods)}
               className="cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium transition-colors"
               style={{
@@ -969,11 +959,12 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
                 color: showMethods ? "var(--ink)" : "var(--ink-3)",
               }}
             >
-              Metodos
+              Métodos
             </button>
             {showMethods && (
               <button
                 type="button"
+                aria-pressed={showSignatures}
                 onClick={() => setShowSignatures(!showSignatures)}
                 className="cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium transition-colors"
                 style={{
@@ -981,13 +972,13 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
                   color: showSignatures ? "var(--ink)" : "var(--ink-3)",
                 }}
               >
-                Parametros
+                Parâmetros
               </button>
             )}
           </div>
 
           {/* Edge kind filter pills */}
-          <div className="hidden items-center gap-1 xl:flex">
+          <details className="relative"><summary className="btn cursor-pointer !h-7">Tipos de relação ({activeEdgeKinds.size})</summary><div className="absolute right-0 top-full z-20 mt-1 flex w-56 flex-col gap-1 rounded-lg border border-line-strong bg-island-solid p-2 shadow-lg">
             {EDGE_LEGEND.map((item) => {
               const active = activeEdgeKinds.has(item.kind);
               const c = `var(--c-${item.color})`;
@@ -996,6 +987,7 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
                   key={item.kind}
                   type="button"
                   onClick={() => toggleEdgeKind(item.kind)}
+                  aria-pressed={active}
                   className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border px-2 font-mono text-[10.5px] transition-opacity"
                   style={{
                     opacity: active ? 1 : 0.4,
@@ -1016,11 +1008,12 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
                 </button>
               );
             })}
-          </div>
+          </div></details>
 
           <button
             type="button"
             className="btn !h-7 !px-2 !text-[11px]"
+            title={direction === "RIGHT" ? "Mudar para organização vertical" : "Mudar para organização horizontal"}
             onClick={() =>
               setDirection((d) => (d === "RIGHT" ? "DOWN" : "RIGHT"))
             }
@@ -1028,12 +1021,12 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
             {direction === "RIGHT" ? (
               <>
                 <ArrowLeftRight size={13} />
-                LR
+                Horizontal
               </>
             ) : (
               <>
                 <ArrowDownUp size={13} />
-                TB
+                Vertical
               </>
             )}
           </button>

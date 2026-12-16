@@ -141,7 +141,7 @@ const ArchEntryPortNode = memo(function ArchEntryPortNode({
           }}
         >
           <GitFork size={11} style={{ color: c }} />
-          Fluxo
+          Ver fluxo
         </button>
       </div>
 
@@ -248,7 +248,7 @@ const ArchProjectNode = memo(function ArchProjectNode({
           }}
         >
           <Layers size={13} style={{ color: "var(--c-violet)" }} />
-          Explorar
+          Ver camadas
         </button>
       </div>
 
@@ -266,14 +266,9 @@ const ArchProjectNode = memo(function ArchProjectNode({
         {data.layerCounts.length > 0 && (
           <div className="grid grid-cols-4 gap-1.5">
             {data.layerCounts.map((lc) => (
-              <button
+              <div
                 key={lc.key}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  data.onOpenLayers(data.projectId);
-                }}
-                className="cursor-pointer rounded-lg px-2 py-1.5 text-left transition-transform hover:scale-[1.02]"
+                className="rounded-lg px-2 py-1.5 text-left"
                 style={{
                   background: `color-mix(in srgb, var(--c-${lc.color}) 12%, var(--field))`,
                   border: `1px solid color-mix(in srgb, var(--c-${lc.color}) 30%, transparent)`,
@@ -286,7 +281,7 @@ const ArchProjectNode = memo(function ArchProjectNode({
                 >
                   {lc.count}
                 </div>
-              </button>
+              </div>
             ))}
           </div>
         )}
@@ -417,7 +412,7 @@ const ArchExternalSystemNode = memo(function ArchExternalSystemNode({
             data.onOpenFlow(data.targetSymbolId);
           }}
         >
-          Rastrear
+          Ver fluxo
         </button>
       </div>
 

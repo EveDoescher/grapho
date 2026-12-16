@@ -4,7 +4,6 @@ import {
   ArrowRight,
   AlertCircle,
   RefreshCw,
-  Boxes,
   ChevronRight,
   FolderKanban,
   FolderPlus,
@@ -14,8 +13,8 @@ import {
   Network,
   Orbit,
   PanelRight,
+  PanelLeft,
   Search,
-  Server,
   Settings,
   Waypoints,
   X,
@@ -31,11 +30,12 @@ import { Sidebar } from "./components/sidebar/Sidebar";
 import { InspectorDrawer } from "./components/inspector/InspectorDrawer";
 import { CommandPalette } from "./components/shared/CommandPalette";
 import { SettingsModal } from "./components/settings/SettingsModal";
+import { WorkspaceTooltips } from "./components/shared/WorkspaceTooltips";
 import { EnvTile } from "./components/icons/EnvIcons";
 import { LanguageIcon } from "./components/icons/LanguageIcon";
 import { SymbolIcon } from "./components/icons/SymbolIcon";
 import { useWorkspaceStore } from "./stores/useWorkspaceStore";
-import type { ToolRailSection, WorkspaceTab } from "./types/grapho";
+import type { WorkspaceTab } from "./types/grapho";
 import { isTauriRuntime } from "./lib/tauriClient";
 
 function useResize(initial: number, min: number, max: number, dir: 1 | -1) {
@@ -65,7 +65,7 @@ function ResizeHandle({ onMouseDown }: { onMouseDown: (e: React.MouseEvent) => v
       role="separator"
       aria-orientation="vertical"
       onMouseDown={onMouseDown}
-      className="w-1.5 shrink-0 cursor-col-resize rounded transition-colors hover:bg-accent/40"
+      className="workspace-resize w-1.5 shrink-0 cursor-col-resize rounded transition-colors hover:bg-accent/40"
     />
   );
 }
@@ -74,13 +74,13 @@ export function App() {
   const loadEnvironments = useWorkspaceStore((s) => s.loadEnvironments);
   const activeSnapshot = useWorkspaceStore((s) => s.activeSnapshot);
   const activeTab = useWorkspaceStore((s) => s.activeTab);
-  const railSection = useWorkspaceStore((s) => s.railSection);
   const leftPanelOpen = useWorkspaceStore((s) => s.leftPanelOpen);
   const rightPanelOpen = useWorkspaceStore((s) => s.rightPanelOpen);
   const isIndexing = useWorkspaceStore((s) => s.isIndexing);
   const errorMessage = useWorkspaceStore((s) => s.errorMessage);
   const selectedSymbolId = useWorkspaceStore((s) => s.selectedSymbolId);
   const selectedMethodName = useWorkspaceStore((s) => s.selectedMethodName);
+  const filterProjectId = useWorkspaceStore((s) => s.filterProjectId);
   const monitoringEnabled = useWorkspaceStore(s => s.monitoringEnabled);
   const freshness = useWorkspaceStore(s => s.freshness);
   const freshnessChecking = useWorkspaceStore(s => s.freshnessChecking);
@@ -97,7 +97,7 @@ export function App() {
   const closeEnvironmentToLauncher = useWorkspaceStore((s) => s.closeEnvironmentToLauncher);
   const promptAndAddProject = useWorkspaceStore((s) => s.promptAndAddProject);
   const setActiveTab = useWorkspaceStore((s) => s.setActiveTab);
-  const toggleRailSection = useWorkspaceStore((s) => s.toggleRailSection);
+  const setLeftPanelOpen = useWorkspaceStore((s) => s.setLeftPanelOpen);
   const setRightPanelOpen = useWorkspaceStore((s) => s.setRightPanelOpen);
   const clearError = useWorkspaceStore((s) => s.clearError);
 
@@ -142,19 +142,12 @@ export function App() {
   const selectedGit = selectedProject ? freshness.find(f => f.projectId === selectedProject.id) : null;
 
   const tabs: { id: WorkspaceTab; label: string; icon: typeof Network; color: string }[] = [
+    { id: "projects", label: `Projetos (${projects.length})`, icon: FolderKanban, color: "amber" },
     { id: "systems", label: "Arquitetura", icon: Network, color: "sky" },
     { id: "entrypoints", label: "Entradas", icon: Waypoints, color: "jade" },
-    { id: "flow", label: "Fluxo", icon: GitFork, color: "teal" },
-    { id: "layers", label: "Camadas", icon: Layers, color: "violet" },
+    { id: "flow", label: "Fluxos", icon: GitFork, color: "teal" },
     { id: "class-diagram", label: "Classes", icon: Orbit, color: "orchid" },
-    { id: "projects", label: `Projetos (${projects.length})`, icon: FolderKanban, color: "amber" },
-  ];
-
-  const rail: { id: ToolRailSection; title: string; icon: typeof Network; color: string }[] = [
-    { id: "projects", title: "Projetos", icon: FolderKanban, color: "amber" },
-    { id: "entrypoints", title: "Portas de entrada", icon: Waypoints, color: "jade" },
-    { id: "classes", title: "Classes", icon: Boxes, color: "sky" },
-    { id: "boundaries", title: "Fronteiras externas", icon: Server, color: "orange" },
+    { id: "layers", label: "Camadas", icon: Layers, color: "violet" },
   ];
 
   const renderCenterView = () => {
@@ -216,7 +209,7 @@ export function App() {
 
           <div className="h-5 w-px bg-line" />
 
-          <nav className="flex h-full items-stretch overflow-x-auto" role="tablist">
+          <nav className="flex h-full items-stretch overflow-x-auto" aria-label="Visões do projeto">
             {tabs.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -224,8 +217,7 @@ export function App() {
                 <button
                   key={tab.id}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
+                  aria-current={active ? "page" : undefined}
                   className="tab"
                   onClick={() => setActiveTab(tab.id)}
                 >
@@ -269,16 +261,17 @@ export function App() {
             <Settings size={16} strokeWidth={1.7} />
           </button>
 
+          <button type="button" className="btn btn-ghost" aria-label={leftPanelOpen ? "Ocultar explorador" : "Mostrar explorador"} title={leftPanelOpen ? "Ocultar explorador" : "Mostrar explorador"} aria-pressed={leftPanelOpen} onClick={() => setLeftPanelOpen(!leftPanelOpen)}><PanelLeft size={17} /><span className="hidden xl:inline">Explorador</span></button>
           <button
             type="button"
-            className="btn btn-ghost btn-icon"
-            title="Alternar inspetor"
+            className="btn btn-ghost"
+            title="Mostrar ou ocultar detalhes do elemento"
             aria-label="Alternar inspetor"
             aria-pressed={rightPanelOpen}
             onClick={() => setRightPanelOpen(!rightPanelOpen)}
             style={rightPanelOpen ? { background: "var(--select)", color: "var(--ink)" } : undefined}
           >
-            <PanelRight size={17} strokeWidth={1.7} />
+            <PanelRight size={17} strokeWidth={1.7} /><span className="hidden xl:inline">Detalhes</span>
           </button>
         </div>
       </header>
@@ -305,37 +298,13 @@ export function App() {
         </div>
       )}
 
+      <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-2 text-[11px] text-ink-2" aria-label="Localização atual">
+        <span>Visão:</span><strong className="text-ink">{tabs.find(tab => tab.id === activeTab)?.label}</strong>
+        <ChevronRight size={12} aria-hidden="true" /><span>Projetos:</span><strong className="max-w-48 truncate text-ink">{projects.find(project => project.id === filterProjectId)?.name ?? "Todos"}</strong>
+        {selectedSymbol && <><ChevronRight size={12} aria-hidden="true" /><span>Seleção:</span><strong className="max-w-56 truncate text-ink">{selectedSymbol.name}{selectedMethodName ? ` · ${selectedMethodName}()` : ""}</strong></>}
+      </div>
       {/* Workbench */}
-      <div className="flex min-h-0 flex-1">
-        <nav
-          className="island mr-1.5 flex w-[50px] shrink-0 flex-col items-center gap-1.5 py-2 select-none"
-          aria-label="Ferramentas"
-        >
-          {rail.map((btn) => {
-            const Icon = btn.icon;
-            const active = leftPanelOpen && railSection === btn.id;
-            return (
-              <button
-                key={btn.id}
-                type="button"
-                title={btn.title}
-                aria-label={btn.title}
-                aria-pressed={active}
-                onClick={() => toggleRailSection(btn.id)}
-                className="inline-flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-[10px] transition-colors"
-                style={{
-                  background: active
-                    ? `color-mix(in srgb, var(--c-${btn.color}) 20%, transparent)`
-                    : "transparent",
-                  color: active ? `var(--c-${btn.color})` : "var(--ink-2)",
-                }}
-              >
-                <Icon size={21} strokeWidth={1.65} />
-              </button>
-            );
-          })}
-        </nav>
-
+      <div className="relative flex min-h-0 flex-1">
         {leftPanelOpen && (
           <>
             <Sidebar width={leftWidth} />
@@ -348,7 +317,7 @@ export function App() {
           {renderCenterView()}
         </main>
 
-        {rightPanelOpen && activeTab !== "projects" && activeTab !== "entrypoints" && (
+        {rightPanelOpen && (
           <>
             <ResizeHandle onMouseDown={startRight} />
             <InspectorDrawer width={rightWidth} />
@@ -401,6 +370,7 @@ export function App() {
         </div>
       </footer>
 
+      <WorkspaceTooltips />
       <CommandPalette />
       <SettingsModal />
     </div>

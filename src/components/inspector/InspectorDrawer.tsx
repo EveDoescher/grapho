@@ -5,6 +5,8 @@ import {
   ArrowRight,
   Code2,
   FileCheck2,
+  ExternalLink,
+  Settings2,
   GitFork,
   TableProperties,
   Waypoints,
@@ -68,6 +70,8 @@ export function InspectorDrawer({ width }: { width: number }) {
   const defaultEditorId = useEditorsStore(s => s.defaultId);
   const [chosenEditorId, setChosenEditorId] = useState("");
   const [editorError, setEditorError] = useState("");
+  const [editorStatus, setEditorStatus] = useState("");
+  const [openingEditor, setOpeningEditor] = useState(false);
   const selectedEditor = editors.find(editor => editor.id === chosenEditorId) ?? editors.find(editor => editor.id === defaultEditorId) ?? editors[0];
 
   const sym = snapshot?.symbols.find((s) => s.id === selectedSymbolId) ?? null;
@@ -80,6 +84,8 @@ export function InspectorDrawer({ width }: { width: number }) {
   const ownEntries = useMemo(() => snapshot && sym && symbolIndex
     ? listEntryPoints(snapshot, symbolIndex).filter(ep => ep.symbol.id === sym.id && (!activeMethod || ep.method.id === activeMethod.id))
     : [], [snapshot, sym, symbolIndex, activeMethod]);
+
+  useEffect(() => { setEditorError(""); setEditorStatus(""); }, [selectedSymbolId, selectedMethodName, chosenEditorId]);
 
   const [source, setSource] = useState("");
   const [sourceError, setSourceError] = useState<string | null>(null);
@@ -134,9 +140,9 @@ export function InspectorDrawer({ width }: { width: number }) {
     icon: typeof TableProperties;
     color: string;
   }[] = [
-    { id: "contract", label: "Explicacao", icon: TableProperties, color: "sky" },
-    { id: "payload-studio", label: "Massas", icon: FileCheck2, color: "jade" },
-    { id: "source", label: "Codigo", icon: Code2, color: "amber" },
+    { id: "contract", label: "Explicação", icon: TableProperties, color: "sky" },
+    { id: "payload-studio", label: "Dados de teste", icon: FileCheck2, color: "jade" },
+    { id: "source", label: "Código", icon: Code2, color: "amber" },
   ];
 
   const allSqlTables = useMemo(() => {
@@ -151,10 +157,10 @@ export function InspectorDrawer({ width }: { width: number }) {
   return (
     <aside
       style={{ width }}
-      className="island flex h-full shrink-0 flex-col overflow-hidden"
+      className="workspace-inspector island flex h-full shrink-0 flex-col overflow-hidden"
     >
-      <div className="flex h-[38px] shrink-0 items-center justify-between border-b border-line px-3">
-        <span className="panel-title">Inspetor Contextual</span>
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-4">
+        <div><h2 className="m-0 text-[13px] font-semibold text-ink">Detalhes do elemento</h2></div>
         <button
           type="button"
           className="btn btn-ghost btn-icon !h-6 !w-6"
@@ -167,17 +173,15 @@ export function InspectorDrawer({ width }: { width: number }) {
       </div>
 
       {!sym ? (
-        <p className="m-0 p-5 text-[12px] leading-relaxed text-ink-3">
-          Selecione uma classe, entrada, integracao ou metodo para ver sua funcao no sistema, relacionamentos confirmados, contratos e codigo-fonte.
-        </p>
+        <div className="p-5"><div className="flex h-10 w-10 items-center justify-center rounded-lg bg-island-2 text-ink-2"><TableProperties size={20} /></div><h3 className="m-0 mt-4 text-[14px] font-semibold text-ink">Selecione um elemento</h3><p className="m-0 mt-2 text-[12px] leading-relaxed text-ink-2">Escolha uma classe, entrada ou método no explorador para ver o que foi encontrado e consultar o código.</p></div>
       ) : (
         <>
-          <div className="shrink-0 border-b border-line px-3.5 py-3">
+          <div className="shrink-0 border-b border-line bg-island-2/40 px-4 py-4">
             <div className="flex items-start justify-between gap-2">
-              <div className="flex min-w-0 items-start gap-2.5">
-                <SymbolIcon kind={sym.kind} size={22} />
+              <div className="flex min-w-0 items-start gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-line bg-field"><SymbolIcon kind={sym.kind} size={22} /></span>
                 <div className="min-w-0">
-                  <div className="break-words text-[14px] font-semibold leading-snug text-ink">
+                  <div className="break-words text-[15px] font-semibold leading-snug text-ink">
                     {sym.name}
                   </div>
                   <div className="mt-0.5 break-all font-mono text-[11px] text-ink-3">
@@ -201,6 +205,7 @@ export function InspectorDrawer({ width }: { width: number }) {
               </div>
             )}
 
+            {activeMethod && <div className="mt-3 flex min-w-0 items-center gap-2 rounded-md bg-field px-2.5 py-2 text-[11px] text-ink-2"><SymbolIcon kind="Method" size={15} /><span className="shrink-0">Método selecionado</span><strong className="truncate font-mono text-ink">{activeMethod.name}()</strong></div>}
             {(sym.superclass || sym.implements.length > 0) && (
               <div
                 className="mt-1.5 break-words font-mono text-[11px]"
@@ -215,8 +220,9 @@ export function InspectorDrawer({ width }: { width: number }) {
           </div>
 
           <div
-            className="flex h-[34px] shrink-0 items-stretch border-b border-line px-1.5"
-            role="tablist"
+            className="flex min-h-[42px] shrink-0 items-stretch overflow-x-auto border-b border-line px-2"
+            role="group"
+            aria-label="Detalhes do elemento"
           >
             {tabs.map((t) => {
               const Icon = t.icon;
@@ -224,9 +230,8 @@ export function InspectorDrawer({ width }: { width: number }) {
                 <button
                   key={t.id}
                   type="button"
-                  role="tab"
-                  aria-selected={inspectorTab === t.id}
-                  className="tab"
+                  aria-pressed={inspectorTab === t.id}
+                  className="tab flex-1 justify-center whitespace-nowrap"
                   onClick={() => setInspectorTab(t.id)}
                 >
                   <Icon
@@ -242,32 +247,34 @@ export function InspectorDrawer({ width }: { width: number }) {
 
           <div className="min-h-0 flex-1 overflow-y-auto">
             {inspectorTab === "contract" && (
-              <div className="space-y-4 p-3.5">
-                {/* Role summary */}
-                <section className="rounded-lg border border-line bg-field p-3">
-                  <div className="panel-title mb-1">Classificação estática</div>
-                  <p className="m-0 text-[12px] leading-relaxed text-ink-2">
-                    {explainRole(sym.stereotype, sym.kind)}
-                    <span className="mt-2 block text-[11px] text-ink-3">Classificação por padrões do código; a responsabilidade de negócio não foi confirmada.</span>
-                  </p>
+              <div className="space-y-4 p-4">
+                <section className="space-y-1.5">
+                  <h3 className="m-0 text-[13px] font-semibold text-ink">O que é</h3>
+                  <p className="m-0 text-[12px] leading-relaxed text-ink-2"><strong className="text-ink">{sym.name}</strong> é {sym.kind === "Interface" ? "uma interface" : sym.kind === "Enum" ? "uma enumeração" : "uma estrutura de código"} do projeto {sym.projectName}. {explainRole(sym.stereotype, sym.kind)}</p>
+                  <p className="m-0 text-[11px] leading-relaxed text-ink-3">A classificação usa padrões do código; a responsabilidade de negócio não foi confirmada.</p>
                 </section>
-
+                <section className="space-y-1.5 border-t border-line pt-3">
+                  <h3 className="m-0 text-[13px] font-semibold text-ink">O que foi encontrado</h3>
+                  <p className="m-0 text-[12px] leading-relaxed text-ink-2">{sym.fields.length} {sym.fields.length === 1 ? "campo" : "campos"} e {sym.methods.length} {sym.methods.length === 1 ? "método" : "métodos"} identificados{activeMethod ? `; o método selecionado é ${activeMethod.name}().` : "."}</p>
+                  {ownEntries.length > 0 ? <p className="m-0 text-[12px] text-ink-2">{ownEntries.length} {ownEntries.length === 1 ? "entrada identificada" : "entradas identificadas"} nesta seleção.</p> : <p className="m-0 text-[12px] text-ink-2">Nenhuma entrada HTTP ou SOAP foi identificada nesta seleção.</p>}
+                  {ownEntries.map(entry => <p key={entry.key} className="m-0 text-[12px] leading-relaxed text-ink-2"><strong className="text-ink">{entry.title}</strong>{entry.bodyParam ? ` recebe ${entry.bodyParam.type}` : " não tem corpo de requisição identificado"} e declara retorno {entry.responseType}.</p>)}
+                  {activeMethod && <p className="m-0 text-[12px] leading-relaxed text-ink-2">{activeMethod.calls.length ? `No código de ${activeMethod.name}(), ${activeMethod.calls.length === 1 ? "foi encontrada 1 chamada" : `foram encontradas ${activeMethod.calls.length} chamadas`}, incluindo ${activeMethod.calls.slice(0, 2).map(call => `${call.qualifier ? `${call.qualifier}.` : ""}${call.methodName}()`).join(" e ")}.` : `Nenhuma chamada foi extraída de ${activeMethod.name}().`} {activeMethod.conditions?.length ? `Também ${activeMethod.conditions.length === 1 ? "há 1 condição identificada" : `há ${activeMethod.conditions.length} condições identificadas`}.` : ""} <button type="button" className="cursor-pointer text-accent underline underline-offset-2" onClick={() => setInspectorTab("source")}>Conferir linha {activeMethod.startLine}</button></p>}
+                </section>
+                <section className="space-y-1.5 border-t border-line pt-3">
+                  <h3 className="m-0 text-[13px] font-semibold text-ink">Como se relaciona</h3>
+                  <p className="m-0 text-[12px] leading-relaxed text-ink-2">{callers.length} {callers.length === 1 ? "elemento relacionado que aponta para este" : "elementos relacionados que apontam para este"} e {dependencies.length} {dependencies.length === 1 ? "relação de saída identificada" : "relações de saída identificadas"}. {relatedEndpoints.length ? `${relatedEndpoints.length} ${relatedEndpoints.length === 1 ? "entrada tem" : "entradas têm"} um caminho estático até esta classe.` : "Nenhum caminho a partir de uma entrada foi identificado para esta classe."}</p>
+                  {dependencies.length > 0 && <p className="m-0 text-[12px] leading-relaxed text-ink-2">Referências de saída incluem {dependencies.slice(0, 3).map((relation, index) => <span key={`${relation.symbol.id}-${relation.edgeKind}`}>{index > 0 ? ", " : ""}<button type="button" className="cursor-pointer text-accent underline underline-offset-2" onClick={() => selectSymbol(relation.symbol.id, null)}>{relation.symbol.name}</button> ({relation.edgeKind === "CALLS" ? "chamada possível" : relation.edgeKind === "DEPENDS_ON" ? "dependência" : relation.edgeKind === "IMPLEMENTS" ? "implementação" : relation.edgeKind === "EXTENDS" ? "herança" : "relação identificada"})</span>)}.</p>}
+                  <p className="m-0 text-[11px] leading-relaxed text-ink-3">As relações vêm da análise estática; destinos e caminhos não comprovam execução.</p>
+                </section>
+                <section className="space-y-2 border-t border-line pt-3">
+                  <h3 className="m-0 text-[13px] font-semibold text-ink">Onde conferir</h3>
+                  <div className="flex flex-wrap gap-2"><button type="button" className="btn" onClick={() => setInspectorTab("source")}><Code2 size={13} /> Ver código · linha {activeMethod?.startLine ?? sym.startLine}</button><button type="button" className="btn" onClick={() => focusSymbolInTab(sym.id, "class-diagram", activeMethod?.name ?? null)}>Ver classe</button>{activeMethod && <button type="button" className="btn" onClick={() => focusSymbolInTab(sym.id, "flow", activeMethod.name)}>Ver fluxo</button>}</div>
+                </section>
+                <details className="border-t border-line pt-3"><summary className="cursor-pointer text-[12px] font-semibold text-ink">Detalhes encontrados no código</summary><div className="space-y-4 pt-3">
                 {/* Active method highlight */}
                 {activeMethod && (
                   <section className="rounded-lg border border-line bg-field p-3">
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <span className="panel-title">Metodo em foco</span>
-                      <button
-                        type="button"
-                        className="btn !h-6 !px-2 !text-[10.5px]"
-                        onClick={() =>
-                          focusSymbolInTab(sym.id, "flow", activeMethod.name)
-                        }
-                      >
-                        <GitFork size={11} style={{ color: "var(--c-jade)" }} />
-                        Explorar fluxo
-                      </button>
-                    </div>
+                    <div className="panel-title mb-1.5">Método em foco</div>
                     <div className="break-words font-mono text-[11.5px] font-medium text-ink">
                       <span style={{ color: "var(--c-amber)" }}>{activeMethod.name}</span>
                       ({activeMethod.parameters.join(", ")}): {activeMethod.returnType}
@@ -293,11 +300,6 @@ export function InspectorDrawer({ width }: { width: number }) {
                 )}
 
                 {activeMethod && <section className="space-y-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button className="btn" onClick={() => setInspectorTab("source")}><Code2 size={13} />Código · L{activeMethod.startLine}–{activeMethod.endLine}</button>
-                    {(activeMethod.httpMethod || activeMethod.soapOperation) && <button className="btn" onClick={() => focusSymbolInTab(sym.id, "entrypoints", activeMethod.name)}>Explorar contrato</button>}
-                    <button className="btn" onClick={() => focusSymbolInTab(sym.id, "class-diagram", activeMethod.name)}>Estrutura da classe</button>
-                  </div>
                   <details open><summary className="cursor-pointer text-[12px] font-semibold text-ink">Chamadas no código ({activeMethod.calls.length})</summary>
                     {activeMethod.calls.length === 0 && <p className="text-[11px] text-ink-2">Nenhuma chamada extraída neste método.</p>}
                     {activeMethod.calls.map((call, i) => {
@@ -550,11 +552,12 @@ export function InspectorDrawer({ width }: { width: number }) {
                     ))}
                   </div>
                 </section>
+                </div></details>
               </div>
             )}
 
             {inspectorTab === "payload-studio" && (
-              <PayloadStudioPanel key={sym.id} symbol={sym} />
+              <PayloadStudioPanel key={(ownEntries[0]?.bodySymbol ?? ownEntries[0]?.responseSymbol ?? sym).id} symbol={ownEntries[0]?.bodySymbol ?? ownEntries[0]?.responseSymbol ?? sym} />
             )}
 
             {inspectorTab === "source" && (
@@ -564,18 +567,27 @@ export function InspectorDrawer({ width }: { width: number }) {
                   <button type="button" className="btn" aria-pressed={sourceScope === "class"} onClick={() => { setSourceScope("class"); setSourceSearch(""); }}>Classe completa</button>
                   <button type="button" className="btn" aria-pressed={sourceScope === "file"} onClick={() => setSourceScope("file")}>Arquivo completo</button>
                 </div>
-                <div className="break-all font-mono text-[10.5px] text-ink-3">
-                  {sym.filePath}
+                <div className="rounded-lg border border-line bg-field p-3">
+                  <div className="text-[11px] font-semibold text-ink-2">Arquivo selecionado</div>
+                  <div className="mt-1 break-all font-mono text-[10.5px] leading-relaxed text-ink-2">{sym.filePath}</div>
+                  <div className="mt-3 flex flex-wrap items-end gap-2">
+                    {selectedEditor ? <>
+                      {editors.length > 1 && <label className="min-w-[120px] flex-1 text-[11px] text-ink-2">Editor<select className="input mt-1 !h-8" value={selectedEditor.id} onChange={event => { setChosenEditorId(event.target.value); setEditorError(""); setEditorStatus(""); }}>{editors.map(editor => <option key={editor.id} value={editor.id}>{editor.name}</option>)}</select></label>}
+                      <button type="button" className="btn btn-primary !h-8" disabled={openingEditor} onClick={async () => {
+                        setEditorError(""); setEditorStatus(""); setOpeningEditor(true);
+                        try {
+                          if (!snapshot) throw new Error("Nenhum ambiente aberto.");
+                          await apiOpenInEditor(selectedEditor.executable, selectedEditor.kind, sym.filePath, activeMethod?.startLine ?? sym.startLine, snapshot.environment.id);
+                          setEditorStatus(`Solicitação enviada para ${selectedEditor.name}.`);
+                        } catch (error) { setEditorError(String(error)); }
+                        finally { setOpeningEditor(false); }
+                      }}><EditorIcon kind={selectedEditor.kind} />{openingEditor ? "Abrindo…" : `Abrir em ${selectedEditor.name}`}<ExternalLink size={13} /></button>
+                    </> : <p className="m-0 text-[11px] text-ink-2">Configure um editor para abrir este arquivo fora do Grapho.</p>}
+                    <button type="button" className="btn btn-ghost !h-8" onClick={openEditorSettings}><Settings2 size={14} />{selectedEditor ? "Editores" : "Configurar editor"}</button>
+                  </div>
+                  {editorStatus && <p role="status" className="m-0 mt-2 text-[11px] text-ink-2">{editorStatus}</p>}
+                  {editorError && <div role="alert" className="mt-2 text-[11px] leading-relaxed" style={{color: "var(--c-rose)"}}>Não foi possível abrir o editor: {editorError}. Confira o executável em Editores.</div>}
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {selectedEditor ? <>
-                    <button type="button" className="btn" onClick={async () => { setEditorError(""); try {
-                      if (snapshot) await apiOpenInEditor(selectedEditor.executable, selectedEditor.kind, sym.filePath, activeMethod?.startLine ?? sym.startLine, snapshot.environment.id);
-                    } catch (error) { setEditorError(String(error)); } }}><EditorIcon kind={selectedEditor.kind} />Abrir em {selectedEditor.name}</button>
-                    {editors.length > 1 && <select className="input !h-7 !w-auto" aria-label="Editor externo" value={selectedEditor.id} onChange={event => setChosenEditorId(event.target.value)}>{editors.map(editor => <option key={editor.id} value={editor.id}>{editor.name}</option>)}</select>}
-                  </> : <button type="button" className="btn" onClick={openEditorSettings}>Configurar editor externo</button>}
-                </div>
-                {editorError && <p role="alert" className="m-0 break-words text-[11px] text-ink">Não foi possível abrir o editor: {editorError}</p>}
                 {sourceError && <p role="alert" className="text-[12px] text-ink">Não foi possível ler o código: {sourceError}</p>}
                 {sourceLoading && <p role="status" className="text-[12px] text-ink-2">Carregando código-fonte…</p>}
                 <CodeViewer

@@ -23,7 +23,6 @@ import {
   ListTree,
   Network,
   Orbit,
-  Search,
   Waypoints,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
@@ -356,7 +355,7 @@ const ContractSchemaNode = memo(function ContractSchemaNode({
                 }}
               >
                 <FileJson2 size={11} style={{ color: "var(--c-amber)" }} />
-                Gerar Massa
+                Dados de teste
               </button>
             )}
           </div>
@@ -777,11 +776,7 @@ export function EntrypointsCatalogView() {
   const filterProjectId = useWorkspaceStore((s) => s.filterProjectId);
   const selectedSymbolId = useWorkspaceStore((s) => s.selectedSymbolId);
   const selectedMethodName = useWorkspaceStore((s) => s.selectedMethodName);
-  const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
-
-  const [query, setQuery] = useState("");
-  const [protocolFilter, setProtocolFilter] = useState<"ALL" | "REST" | "SOAP">("ALL");
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const lastEntry = useWorkspaceStore((s) => s.lastEntry);
   const [detailMode, setDetailMode] = useState<"canvas" | "tree" | "mass">("canvas");
 
   const { entries, idx, projectsById } = useMemo(() => {
@@ -798,34 +793,14 @@ export function EntrypointsCatalogView() {
     return { entries: listEntryPoints(snapshot, i), idx: i, projectsById: pMap };
   }, [snapshot]);
 
-  // Sync when navigated from Sidebar or Flow
+  const filtered = useMemo(() => entries.filter(ep => filterProjectId === null || ep.symbol.projectId === filterProjectId), [entries, filterProjectId]);
+  const rememberedEntry = lastEntry && snapshot && lastEntry.environmentId === snapshot.environment.id ? filtered.find(entry => entry.symbol.id === lastEntry.symbolId && entry.method.name === lastEntry.methodName) : null;
+  const selectedEntry = filtered.find(entry => entry.symbol.id === selectedSymbolId && (selectedMethodName ? entry.method.name === selectedMethodName : !rememberedEntry));
+  const activeEntry = selectedEntry ?? rememberedEntry ?? null;
   useEffect(() => {
-    if (!selectedSymbolId) return;
-    const match = entries.find(
-      (e) =>
-        e.symbol.id === selectedSymbolId &&
-        (!selectedMethodName || e.method.name === selectedMethodName)
-    );
-    if (match) setSelectedKey(match.key);
-  }, [selectedSymbolId, selectedMethodName, entries]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return entries.filter((ep) => {
-      if (filterProjectId !== null && ep.symbol.projectId !== filterProjectId) return false;
-      if (protocolFilter !== "ALL" && ep.protocol !== protocolFilter) return false;
-      if (!q) return true;
-      return (
-        ep.title.toLowerCase().includes(q) ||
-        ep.symbol.name.toLowerCase().includes(q) ||
-        ep.method.name.toLowerCase().includes(q) ||
-        (ep.bodyParam?.type.toLowerCase().includes(q) ?? false)
-      );
-    });
-  }, [entries, filterProjectId, protocolFilter, query]);
-
-  const activeEntry =
-    filtered.find((e) => e.key === selectedKey) ?? filtered[0] ?? null;
+    if (!selectedEntry || !snapshot || (lastEntry?.environmentId === snapshot.environment.id && lastEntry.symbolId === selectedEntry.symbol.id && lastEntry.methodName === selectedEntry.method.name)) return;
+    useWorkspaceStore.setState({ lastEntry: { environmentId: snapshot.environment.id, symbolId: selectedEntry.symbol.id, methodName: selectedEntry.method.name } });
+  }, [selectedEntry, snapshot, lastEntry]);
 
   const requestTree = useMemo(() => {
     if (!activeEntry || !activeEntry.bodySymbol || !idx) return [];
@@ -846,47 +821,18 @@ export function EntrypointsCatalogView() {
         <div className="flex items-center gap-3">
           <div>
             <h2 className="m-0 text-[14px] font-semibold text-ink">
-              Entradas, Contratos e Massas ({filtered.length})
+              Entradas e contratos ({filtered.length})
             </h2>
+            {activeEntry && <p className="m-0 mt-1 truncate text-[11px] text-ink-2">Entrada selecionada: {activeEntry.title}</p>}
           </div>
 
-          <div className="flex rounded-lg border border-line bg-field p-0.5">
-            {(["ALL", "REST", "SOAP"] as const).map((proto) => (
-              <button
-                key={proto}
-                type="button"
-                onClick={() => setProtocolFilter(proto)}
-                className="cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors"
-                style={{
-                  background: protocolFilter === proto ? "var(--select)" : "transparent",
-                  color: protocolFilter === proto ? "var(--ink)" : "var(--ink-2)",
-                }}
-              >
-                {proto === "ALL" ? "Todos" : proto}
-              </button>
-            ))}
-          </div>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="relative w-[220px]">
-            <Search
-              size={14}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3"
-            />
-            <input
-              type="search"
-              className="input !h-7 !text-[11.5px]"
-              style={{ paddingLeft: 30 }}
-              placeholder="Buscar rota, operacao ou DTO..."
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-
           <div className="flex rounded-lg border border-line bg-field p-0.5">
             <button
               type="button"
+              aria-pressed={detailMode === "canvas"}
               onClick={() => setDetailMode("canvas")}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium"
               style={{
@@ -899,6 +845,7 @@ export function EntrypointsCatalogView() {
             </button>
             <button
               type="button"
+              aria-pressed={detailMode === "tree"}
               onClick={() => setDetailMode("tree")}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium"
               style={{
@@ -911,6 +858,7 @@ export function EntrypointsCatalogView() {
             </button>
             <button
               type="button"
+              aria-pressed={detailMode === "mass"}
               onClick={() => setDetailMode("mass")}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium"
               style={{
@@ -919,7 +867,7 @@ export function EntrypointsCatalogView() {
               }}
             >
               <FileJson2 size={12} />
-              Gerar &amp; Validar Massa
+              Gerar e verificar dados de teste
             </button>
           </div>
         </div>
@@ -932,95 +880,13 @@ export function EntrypointsCatalogView() {
             Nenhuma porta de entrada encontrada
           </div>
           <p className="m-0 mt-1 max-w-[380px] text-[12px] text-ink-2">
-            Adicione um projeto com endpoints REST ou operacoes SOAP, ou ajuste os filtros acima.
+            Adicione um projeto com endpoints REST ou operações SOAP, ou ajuste o filtro de projeto no explorador.
           </p>
         </div>
+      ) : !activeEntry ? (
+        <div className="flex flex-1 flex-col items-center justify-center p-8 text-center"><Waypoints size={28} className="mb-3 text-ink-3" /><h3 className="m-0 text-[14px] font-semibold text-ink">Selecione uma entrada</h3><p className="m-0 mt-2 max-w-[360px] text-[12px] text-ink-2">Escolha uma rota HTTP ou operação SOAP no explorador para ver o contrato aqui.</p><button type="button" className="btn mt-4" onClick={() => useWorkspaceStore.getState().setLeftPanelOpen(true)}>Mostrar explorador</button></div>
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          {/* Left Selector Rail */}
-          <aside className="flex w-[310px] shrink-0 flex-col border-r border-line bg-island-solid/70 overflow-y-auto p-2 space-y-1.5">
-            {filtered.map((ep) => {
-              const selected = activeEntry?.key === ep.key;
-              const proj = projectsById.get(ep.symbol.projectId);
-              const accent =
-                ep.protocol === "REST"
-                  ? `var(--c-${verbColor(ep.method.httpMethod)})`
-                  : "var(--c-sky)";
-
-              return (
-                <div
-                  key={ep.key}
-                  onClick={() => setSelectedKey(ep.key)}
-                  className="cursor-pointer rounded-xl border p-2.5 transition-colors"
-                  style={{
-                    background: selected ? "var(--select)" : "var(--field)",
-                    borderColor: selected ? accent : "var(--line)",
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      {ep.protocol === "REST" ? (
-                        <span
-                          className="rounded px-1.5 py-0.5 font-mono text-[9.5px] font-bold"
-                          style={{
-                            color: accent,
-                            background: `color-mix(in srgb, ${accent} 16%, transparent)`,
-                          }}
-                        >
-                          {ep.method.httpMethod ?? "HTTP"}
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded border border-line px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-ink">
-                          <TechIconOnly tech="soap" size={11} />
-                          SOAP
-                        </span>
-                      )}
-                      {proj && (
-                        <LanguageIcon
-                          language={proj.primaryLanguage}
-                          version={proj.languageVersion}
-                          size={16}
-                        />
-                      )}
-                      <span className="truncate font-mono text-[10px] text-ink-3">
-                        {ep.symbol.projectName}
-                      </span>
-                    </div>
-
-                    <button
-                      type="button"
-                      className="btn btn-ghost !h-5 !px-1.5 !text-[10px]"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        focusSymbolInTab(ep.symbol.id, "flow", ep.method.name);
-                      }}
-                    >
-                      <GitFork size={11} style={{ color: "var(--c-jade)" }} />
-                      Fluxo
-                    </button>
-                  </div>
-
-                  <div className="mt-1.5 break-words font-mono text-[12px] font-semibold text-ink">
-                    {ep.protocol === "REST"
-                      ? ep.method.routePath ?? ep.title
-                      : ep.title}
-                  </div>
-
-                  <div className="mt-1 flex flex-wrap items-center justify-between gap-1 font-mono text-[10.5px] text-ink-3">
-                    <span className="break-all">
-                      {ep.symbol.name}.{ep.method.name}()
-                    </span>
-                    {ep.bodyParam && (
-                      <span style={{ color: "var(--c-amber)" }}>
-                        {simpleType(ep.bodyParam.type)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </aside>
-
           {/* Right Main Stage */}
           {activeEntry && (
             <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -1111,7 +977,7 @@ export function EntrypointsCatalogView() {
                     Nenhum DTO estruturado associado a esta operacao
                   </div>
                   <p className="m-0 mt-1 max-w-[360px] text-[12px] text-ink-2">
-                    Selecione um endpoint que receba ou retorne um objeto mapeado para gerar ou validar massas JSON e XML offline.
+                    Selecione um endpoint que receba ou retorne um objeto mapeado para gerar exemplos ou verificar dados JSON e XML localmente.
                   </p>
                 </div>
               )}

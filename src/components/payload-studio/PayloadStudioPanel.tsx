@@ -382,19 +382,28 @@ export function PayloadStudioPanel({
     defaultFormat ?? (symbol.stereotype === "SOAP" ? "xml" : "json");
 
   const [format, setFormat] = useState<PayloadFormat>(initialFormat);
-  const [text, setText] = useState(() =>
-    buildSamplePayload(symbol, idx, initialFormat, false)
-  );
+  const [drafts, setDrafts] = useState<Record<PayloadFormat, string>>(() => ({
+    json: buildSamplePayload(symbol, idx, "json", false),
+    xml: buildSamplePayload(symbol, idx, "xml", false),
+  }));
+  const [edited, setEdited] = useState<Record<PayloadFormat, boolean>>({ json: false, xml: false });
+  const [pendingExample, setPendingExample] = useState<boolean | null>(null);
   const [copied, setCopied] = useState(false);
-
-  const diagnostics = useMemo(
-    () => validatePayload(text, symbol, format),
-    [text, symbol, format]
-  );
+  const text = drafts[format];
+  const diagnostics = useMemo(() => validatePayload(text, symbol, format), [text, symbol, format]);
 
   const switchFormat = (next: PayloadFormat) => {
     setFormat(next);
-    setText(buildSamplePayload(symbol, idx, next, false));
+    setPendingExample(null);
+  };
+  const generateExample = (minimal: boolean) => {
+    if (edited[format]) { setPendingExample(minimal); return; }
+    replaceExample(minimal);
+  };
+  const replaceExample = (minimal: boolean) => {
+    setDrafts(previous => ({ ...previous, [format]: buildSamplePayload(symbol, idx, format, minimal) }));
+    setEdited(previous => ({ ...previous, [format]: false }));
+    setPendingExample(null);
   };
 
   const copy = async () => {
@@ -405,12 +414,13 @@ export function PayloadStudioPanel({
 
   return (
     <div className="flex h-full flex-col">
+      <div className="border-b border-line px-3 py-3"><h3 className="m-0 text-[13px] font-semibold text-ink">Dados de teste</h3><p className="m-0 mt-1 text-[11px] leading-relaxed text-ink-2">Gere um exemplo, edite os dados e confira sua estrutura usando os campos identificados em {symbol.name}. Tudo acontece localmente.</p></div>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2">
         <div className="flex items-center gap-1.5">
           <div
             className="flex rounded-lg border border-line bg-field p-0.5"
             role="group"
-            aria-label="Formato da massa"
+            aria-label="Formato dos dados de teste"
           >
             <button
               type="button"
@@ -441,17 +451,17 @@ export function PayloadStudioPanel({
           <button
             type="button"
             className="btn !h-7 !text-[11px]"
-            onClick={() => setText(buildSamplePayload(symbol, idx, format, true))}
+            onClick={() => generateExample(true)}
           >
             <Wand2 size={13} strokeWidth={1.7} style={{ color: "var(--c-violet)" }} />
-            Mínimo
+            Gerar exemplo mínimo
           </button>
           <button
             type="button"
             className="btn !h-7 !text-[11px]"
-            onClick={() => setText(buildSamplePayload(symbol, idx, format, false))}
+            onClick={() => generateExample(false)}
           >
-            Completo
+            Gerar exemplo completo
           </button>
         </div>
 
@@ -462,14 +472,16 @@ export function PayloadStudioPanel({
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-3">
+        {pendingExample !== null && <div role="alert" className="rounded-lg border border-line-strong bg-island-2 p-3 text-[12px] text-ink"><p className="m-0">Gerar outro exemplo substituirá suas alterações em {format.toUpperCase()}.</p><div className="mt-2 flex gap-2"><button type="button" className="btn" onClick={() => replaceExample(pendingExample)}>Substituir dados</button><button type="button" className="btn btn-ghost" onClick={() => setPendingExample(null)}>Manter edição</button></div></div>}
+        <label htmlFor={`test-data-${symbol.id}`} className="text-[12px] font-semibold text-ink">Editar dados · {format.toUpperCase()}</label>
         <textarea
+          id={`test-data-${symbol.id}`}
           aria-label={`Payload ${format.toUpperCase()}`}
           value={text}
           onChange={(e) => {
             const val = e.target.value;
-            setText(val);
-            if (val.trim().startsWith("<") && format !== "xml") setFormat("xml");
-            else if (val.trim().startsWith("{") && format !== "json") setFormat("json");
+            setDrafts(previous => ({ ...previous, [format]: val }));
+            setEdited(previous => ({ ...previous, [format]: true }));
           }}
           spellCheck={false}
           className="input min-h-[200px] flex-1 font-mono !text-[11.5px] leading-relaxed"
@@ -477,6 +489,8 @@ export function PayloadStudioPanel({
           placeholder={`Cole aqui o payload ${format.toUpperCase()} para validar offline contra ${symbol.name}`}
         />
 
+        <div className="text-[12px] font-semibold text-ink">Verificação da estrutura</div>
+        <p className="m-0 text-[11px] leading-relaxed text-ink-2">A verificação é automática e cobre sintaxe e campos diretos identificados. Não executa o sistema nem valida todas as regras de negócio ou estruturas aninhadas.</p>
         <div
           className="max-h-[180px] shrink-0 overflow-y-auto rounded-lg p-2.5"
           style={{ background: "var(--field)", border: "1px solid var(--line)" }}
@@ -488,7 +502,7 @@ export function PayloadStudioPanel({
               style={{ color: "var(--c-jade)" }}
             >
               <CheckCircle2 size={15} strokeWidth={1.8} className="shrink-0" />
-              Estrutura {format.toUpperCase()} compatível com os {symbol.fields.length} campos diretos de {symbol.name}.
+              Nenhum problema encontrado nas verificações disponíveis para {symbol.name} ({symbol.fields.length} campos diretos identificados).
             </div>
           ) : (
             <div className="space-y-1.5">
