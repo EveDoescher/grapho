@@ -11,7 +11,9 @@ import {
   X,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
-import { apiReadSymbolSource } from "../../lib/tauriClient";
+import { apiOpenInEditor, apiReadSymbolSource } from "../../lib/tauriClient";
+import { useEditorsStore } from "../../stores/useEditorsStore";
+import { EditorIcon } from "../settings/EditorSettings";
 import {
   getEndpointsUsingSymbol,
   getSymbolCallers,
@@ -61,6 +63,12 @@ export function InspectorDrawer({ width }: { width: number }) {
   const setRightPanelOpen = useWorkspaceStore((s) => s.setRightPanelOpen);
   const selectSymbol = useWorkspaceStore((s) => s.inspectSymbol);
   const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
+  const openEditorSettings = useWorkspaceStore((s) => s.openEditorSettings);
+  const editors = useEditorsStore(s => s.editors);
+  const defaultEditorId = useEditorsStore(s => s.defaultId);
+  const [chosenEditorId, setChosenEditorId] = useState("");
+  const [editorError, setEditorError] = useState("");
+  const selectedEditor = editors.find(editor => editor.id === chosenEditorId) ?? editors.find(editor => editor.id === defaultEditorId) ?? editors[0];
 
   const sym = snapshot?.symbols.find((s) => s.id === selectedSymbolId) ?? null;
   const proj = sym
@@ -76,7 +84,8 @@ export function InspectorDrawer({ width }: { width: number }) {
   const [source, setSource] = useState("");
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [sourceLoading, setSourceLoading] = useState(false);
-  const [sourceScope, setSourceScope] = useState<"method" | "class">("method");
+  const [sourceScope, setSourceScope] = useState<"method" | "class" | "file">("method");
+  const [sourceSearch, setSourceSearch] = useState("");
 
   const { callers, dependencies, relatedEndpoints } = useMemo(() => {
     if (!snapshot || !sym || !symbolIndex) {
@@ -103,8 +112,8 @@ export function InspectorDrawer({ width }: { width: number }) {
       try {
         const text = await apiReadSymbolSource(
           sym.filePath,
-          activeMethod && sourceScope === "method" ? Math.max(sym.startLine, activeMethod.startLine - 4) : sym.startLine,
-          activeMethod && sourceScope === "method" ? Math.min(sym.endLine, activeMethod.endLine + 4) : sym.endLine
+          sourceScope === "file" ? 1 : activeMethod && sourceScope === "method" ? Math.max(sym.startLine, activeMethod.startLine - 4) : sym.startLine,
+          sourceScope === "file" ? 2147483647 : activeMethod && sourceScope === "method" ? Math.min(sym.endLine, activeMethod.endLine + 4) : sym.endLine
         );
         if (!cancelled) setSource(text);
       } catch (err) {
@@ -550,13 +559,23 @@ export function InspectorDrawer({ width }: { width: number }) {
 
             {inspectorTab === "source" && (
               <div className="space-y-2 p-3">
-                {activeMethod && <div className="flex gap-1" role="group" aria-label="Trecho do código">
-                  <button type="button" className="btn" aria-pressed={sourceScope === "method"} onClick={() => setSourceScope("method")}>Método</button>
-                  <button type="button" className="btn" aria-pressed={sourceScope === "class"} onClick={() => setSourceScope("class")}>Classe completa</button>
-                </div>}
+                <div className="flex flex-wrap gap-1" role="group" aria-label="Trecho do código">
+                  {activeMethod && <button type="button" className="btn" aria-pressed={sourceScope === "method"} onClick={() => { setSourceScope("method"); setSourceSearch(""); }}>Método</button>}
+                  <button type="button" className="btn" aria-pressed={sourceScope === "class"} onClick={() => { setSourceScope("class"); setSourceSearch(""); }}>Classe completa</button>
+                  <button type="button" className="btn" aria-pressed={sourceScope === "file"} onClick={() => setSourceScope("file")}>Arquivo completo</button>
+                </div>
                 <div className="break-all font-mono text-[10.5px] text-ink-3">
                   {sym.filePath}
                 </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedEditor ? <>
+                    <button type="button" className="btn" onClick={async () => { setEditorError(""); try {
+                      if (snapshot) await apiOpenInEditor(selectedEditor.executable, selectedEditor.kind, sym.filePath, activeMethod?.startLine ?? sym.startLine, snapshot.environment.id);
+                    } catch (error) { setEditorError(String(error)); } }}><EditorIcon kind={selectedEditor.kind} />Abrir em {selectedEditor.name}</button>
+                    {editors.length > 1 && <select className="input !h-7 !w-auto" aria-label="Editor externo" value={selectedEditor.id} onChange={event => setChosenEditorId(event.target.value)}>{editors.map(editor => <option key={editor.id} value={editor.id}>{editor.name}</option>)}</select>}
+                  </> : <button type="button" className="btn" onClick={openEditorSettings}>Configurar editor externo</button>}
+                </div>
+                {editorError && <p role="alert" className="m-0 break-words text-[11px] text-ink">Não foi possível abrir o editor: {editorError}</p>}
                 {sourceError && <p role="alert" className="text-[12px] text-ink">Não foi possível ler o código: {sourceError}</p>}
                 {sourceLoading && <p role="status" className="text-[12px] text-ink-2">Carregando código-fonte…</p>}
                 <CodeViewer
@@ -564,6 +583,8 @@ export function InspectorDrawer({ width }: { width: number }) {
                   highlightStart={activeMethod?.startLine}
                   highlightEnd={activeMethod?.endLine}
                   parameterNames={activeMethod?.parameters.map(parameter => parseParam(parameter).name).filter(Boolean)}
+                  search={sourceSearch}
+                  onSearchChange={value => { setSourceSearch(value); if (value) setSourceScope("file"); }}
                 />
               </div>
             )}

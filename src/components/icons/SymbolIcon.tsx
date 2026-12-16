@@ -10,7 +10,7 @@ const SYMBOLS: Record<string, { letter: string; color: string }> = {
 
 export function SymbolIcon({
   kind,
-  size = 16,
+  size = 18,
 }: {
   kind: string;
   size?: number;

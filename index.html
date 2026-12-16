@@ -6,8 +6,10 @@
     <title>Grapho</title>
     <script>
       try {
-        document.documentElement.dataset.theme =
-          localStorage.getItem("grapho-theme") || "dark";
+        const preference = localStorage.getItem("grapho-theme") || "dark";
+        document.documentElement.dataset.theme = preference === "system"
+          ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+          : preference;
       } catch (e) {}
     </script>
   </head>

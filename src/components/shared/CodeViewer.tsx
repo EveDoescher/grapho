@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronUp, Search } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
 const JAVA_KEYWORDS = new Set([
@@ -200,15 +201,21 @@ export function CodeViewer({
   highlightStart,
   highlightEnd,
   parameterNames = [],
+  search,
+  onSearchChange,
 }: {
   snippet: string;
   highlightStart?: number;
   highlightEnd?: number;
   parameterNames?: string[];
+  search: string;
+  onSearchChange: (value: string) => void;
 }) {
   const codeFontSize = useWorkspaceStore(s => s.codeFontSize);
   const codeWrap = useWorkspaceStore(s => s.codeWrap);
   const highlightedLine = useRef<HTMLDivElement>(null);
+  const searchLine = useRef<HTMLDivElement>(null);
+  const [matchIndex, setMatchIndex] = useState(0);
   const parameterKey = parameterNames.join("\u0000");
   const rows = useMemo(() => {
   const state = { blockComment: false, textBlock: false };
@@ -218,21 +225,39 @@ export function CodeViewer({
     if (match) {
       return {
         lineNum: Number.parseInt(match[1], 10),
+        text: match[2],
         code: highlightJavaLine(match[2], state, parameters),
       };
     }
     return {
       lineNum: idx + 1,
+      text: raw,
       code: highlightJavaLine(raw, state, parameters),
     };
   });
   }, [snippet, parameterKey]);
+  const matches = useMemo(() => {
+    const query = search.toLocaleLowerCase();
+    return query ? rows.filter(row => row.text.toLocaleLowerCase().includes(query)).map(row => row.lineNum) : [];
+  }, [rows, search]);
+  const currentMatch = matches.length ? ((matchIndex % matches.length) + matches.length) % matches.length : 0;
+  useEffect(() => { setMatchIndex(0); }, [search, snippet]);
 
   useEffect(() => {
     highlightedLine.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [snippet, highlightStart]);
+  useEffect(() => { if (search && matches.length) searchLine.current?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [currentMatch, search, matches.length]);
 
   return (
+    <div>
+    <div className="mb-2 flex items-center gap-1.5">
+      <div className="relative min-w-0 flex-1"><Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-ink-3" />
+        <input type="search" className="input !h-7 !pl-7" aria-label="Buscar no arquivo" placeholder="Buscar no arquivo" value={search}
+          onChange={e => onSearchChange(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && matches.length) { e.preventDefault(); setMatchIndex(i => i + (e.shiftKey ? -1 : 1)); } }} /></div>
+      <span aria-live="polite" className="whitespace-nowrap text-[10.5px] text-ink-2">{search ? (matches.length ? `${currentMatch + 1} / ${matches.length} linhas` : "Nenhuma linha") : ""}</span>
+      <button type="button" className="btn btn-ghost btn-icon !h-7 !w-7" aria-label="Resultado anterior" disabled={!matches.length} onClick={() => setMatchIndex(i => i - 1)}><ChevronUp size={14} /></button>
+      <button type="button" className="btn btn-ghost btn-icon !h-7 !w-7" aria-label="Próximo resultado" disabled={!matches.length} onClick={() => setMatchIndex(i => i + 1)}><ChevronDown size={14} /></button>
+    </div>
     <div
       className="overflow-x-auto rounded-lg font-mono text-[11.5px] leading-[1.6]"
       style={{ background: "var(--field)", border: "1px solid var(--line)", fontSize: codeFontSize }}
@@ -247,10 +272,10 @@ export function CodeViewer({
           return (
             <div
               key={row.lineNum}
-              ref={row.lineNum === highlightStart ? highlightedLine : undefined}
+              ref={node => { if (row.lineNum === highlightStart) highlightedLine.current = node; if (matches[currentMatch] === row.lineNum) searchLine.current = node; }}
               className="flex px-3"
               style={{
-                background: isHighlighted ? "var(--select)" : "transparent",
+                background: search && matches[currentMatch] === row.lineNum ? "color-mix(in srgb, var(--c-amber) 24%, transparent)" : isHighlighted ? "var(--select)" : "transparent",
               }}
             >
               <span
@@ -267,6 +292,7 @@ export function CodeViewer({
           );
         })}
       </div>
+    </div>
     </div>
   );
 }

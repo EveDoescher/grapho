@@ -1,5 +1,10 @@
 import { ROUTED_EDGE_TYPES } from "../shared/RoutedEdge";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  applyElkLayoutToGraph,
+  buildElkGraphWithSeparatedPorts,
+  LABEL_CLEARANCE,
+} from "../../lib/edgeRouting";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -14,6 +19,7 @@ import {
   type Edge,
   type Node,
   type NodeProps,
+  type Viewport,
 } from "@xyflow/react";
 import ELK from "elkjs/lib/elk.bundled.js";
 import {
@@ -987,7 +993,10 @@ interface WalkableStep {
   label: string;
 }
 
+const flowViewports = new Map<string, Viewport>();
+
 function FlowchartCanvasInner({
+  viewKey,
   rootTree,
   activeEntry,
   projectsById,
@@ -999,6 +1008,7 @@ function FlowchartCanvasInner({
   onChangeActiveStep,
   onWalkStepsReady,
 }: {
+  viewKey: string;
   rootTree: FlowTreeNode;
   activeEntry: EntryPoint | null;
   projectsById: Map<number, ProjectRecord>;
@@ -1018,6 +1028,9 @@ function FlowchartCanvasInner({
   const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
   const { fitView, setCenter } = useReactFlow();
 
+  const initialViewport = useRef(flowViewports.get(viewKey));
+  const viewportInitialized = useRef(Boolean(initialViewport.current));
+  const restorePlayerViewport = useRef(Boolean(initialViewport.current));
   const [layoutNodes, setLayoutNodes] = useState<Node[]>([]);
   const [layoutEdges, setLayoutEdges] = useState<Edge[]>([]);
 
@@ -1442,38 +1455,23 @@ function FlowchartCanvasInner({
     let cancelled = false;
 
     const runLayout = async () => {
-      const graph = {
-        id: "execution-flow-root",
-        layoutOptions: {
-          "elk.algorithm": "layered",
-          "elk.edgeRouting": "ORTHOGONAL",
-          "elk.direction": direction,
-          "elk.layered.spacing.nodeNodeBetweenLayers": direction === "RIGHT" ? "175" : "135",
-          "elk.spacing.nodeNode": "78",
-          "elk.layered.spacing.edgeNodeBetweenLayers": "48",
-          "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
-          "elk.padding": "[top=48,left=48,bottom=48,right=48]",
-        },
-        children: rawGraph.nodes.map((n) => ({
-          id: n.id,
-          width: n.w,
-          height: n.h,
-        })),
-        edges: rawGraph.edges.map((e) => ({
-          id: e.id,
-          sources: [e.source],
-          targets: [e.target],
-          labels: e.label ? [{ id: e.id + "-label", text: String(e.label), width: Math.min(240, String(e.label).length * 7 + 20), height: 36 }] : [],
-        })),
-      };
+      const graph = buildElkGraphWithSeparatedPorts(
+        "execution-flow-root",
+        rawGraph.nodes.map((n) => ({ id: n.id, width: n.w, height: n.h })),
+        rawGraph.edges,
+        direction,
+        LABEL_CLEARANCE,
+        72
+      );
 
       const laidOut = await elk.layout(graph);
       if (cancelled) return;
 
-      const posMap = new Map<string, { x: number; y: number }>();
-      for (const c of laidOut.children ?? []) {
-        posMap.set(c.id, { x: c.x ?? 0, y: c.y ?? 0 });
-      }
+      const { posMap, edges: routedEdges } = applyElkLayoutToGraph(
+        laidOut,
+        rawGraph.nodes,
+        rawGraph.edges
+      );
 
       setLayoutNodes(
         rawGraph.nodes.map((n) => ({
@@ -1481,13 +1479,7 @@ function FlowchartCanvasInner({
           position: posMap.get(n.id) ?? { x: 0, y: 0 },
         }))
       );
-      const routed = new Map((laidOut.edges ?? []).map(edge => [edge.id, edge]));
-      setLayoutEdges(rawGraph.edges.map(edge => {
-        const layout = routed.get(edge.id); const section = layout?.sections?.[0]; const label = layout?.labels?.[0];
-        return {...edge, type: "routed", data: { ...edge.data,
-          route: section ? [section.startPoint, ...(section.bendPoints ?? []), section.endPoint] : undefined,
-          labelPoint: label && label.x !== undefined && label.y !== undefined ? {x: label.x + (label.width ?? 0) / 2, y: label.y + (label.height ?? 0) / 2} : undefined }};
-      }));
+      setLayoutEdges(routedEdges);
     };
 
     runLayout();
@@ -1498,9 +1490,10 @@ function FlowchartCanvasInner({
 
   // Fit view when root flow changes
   useEffect(() => {
-    if (layoutNodes.length === 0) return;
+    if (layoutNodes.length === 0 || viewportInitialized.current) return;
     if (activeStepIdx !== null) return;
     const t = setTimeout(() => {
+      viewportInitialized.current = true;
       fitView({ padding: 0.14, minZoom: 0.75, maxZoom: 1, duration: 280 });
     }, 50);
     return () => clearTimeout(t);
@@ -1508,13 +1501,20 @@ function FlowchartCanvasInner({
 
   // Smoothly pan camera to active step during Step-by-Step player navigation
   useEffect(() => {
-    if (activeStepIdx === null) return;
+    if (activeStepIdx === null) {
+      restorePlayerViewport.current = false;
+      return;
+    }
     const step = rawGraph.walkSteps[activeStepIdx];
     if (!step) return;
     const targetNode = layoutNodes.find((n) => n.id === step.nodeId) as
       | (Node & { w?: number; h?: number })
       | undefined;
     if (!targetNode) return;
+    if (restorePlayerViewport.current) {
+      restorePlayerViewport.current = false;
+      return;
+    }
     const cx = targetNode.position.x + (targetNode.w ?? 340) / 2;
     const cy = targetNode.position.y + (targetNode.h ?? 210) / 2;
     setCenter(cx, cy, { zoom: 0.96, duration: 320 });
@@ -1539,8 +1539,8 @@ function FlowchartCanvasInner({
       onPaneClick={() => onChangeActiveStep(null)}
       minZoom={0.2}
       maxZoom={1.65}
-      fitView
-      fitViewOptions={{ minZoom: 0.75, maxZoom: 1 }}
+      defaultViewport={initialViewport.current}
+      onMoveEnd={(_, viewport) => flowViewports.set(viewKey, viewport)}
       proOptions={{ hideAttribution: true }}
     >
       <Background variant={BackgroundVariant.Dots} gap={22} size={1.35} color={dotColor} />
@@ -1975,6 +1975,7 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
           {perspective === "flowchart" ? (
             <ReactFlowProvider>
               <FlowchartCanvasInner
+            viewKey={viewKey}
                 rootTree={rootTree}
                 activeEntry={activeEntry}
                 projectsById={projectsById}

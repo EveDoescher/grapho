@@ -116,6 +116,7 @@ pub fn initialize_database(db_path: &Path) -> SqlResult<()> {
     ensure_column(&conn, "projects", "language_version", "TEXT");
     ensure_column(&conn, "projects", "build_system", "TEXT");
     ensure_column(&conn, "projects", "technologies_json", "TEXT NOT NULL DEFAULT '[]'");
+    ensure_column(&conn, "projects", "input_fingerprint", "TEXT");
 
     Ok(())
 }
@@ -251,6 +252,7 @@ pub fn upsert_project_and_symbols(
     db_path: &Path,
     project: &ProjectRecord,
     raw_symbols: &[SymbolRecord],
+    input_fingerprint: Option<&str>,
 ) -> SqlResult<ProjectRecord> {
     let mut conn = open_connection(db_path)?;
     let tx = conn.transaction()?;
@@ -311,6 +313,8 @@ pub fn upsert_project_and_symbols(
         |row| row.get(0),
     )?;
 
+    tx.execute("UPDATE projects SET input_fingerprint = ?1 WHERE id = ?2", params![input_fingerprint, project_id])?;
+
     tx.execute(
         "UPDATE environments SET updated_at_ms = ?1 WHERE id = ?2",
         params![project.last_indexed_ms as i64, project.environment_id],
@@ -364,6 +368,11 @@ pub fn upsert_project_and_symbols(
     let mut saved = project.clone();
     saved.id = project_id;
     Ok(saved)
+}
+
+pub fn project_fingerprint(db_path: &Path, project_id: i64) -> SqlResult<Option<String>> {
+    let conn = open_connection(db_path)?;
+    conn.query_row("SELECT input_fingerprint FROM projects WHERE id = ?1", params![project_id], |row| row.get(0))
 }
 
 pub fn replace_environment_edges(

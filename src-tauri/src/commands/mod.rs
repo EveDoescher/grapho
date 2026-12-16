@@ -9,6 +9,7 @@ use crate::AppState;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::State;
+use serde::Serialize;
 
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
@@ -85,7 +86,7 @@ pub fn load_environment_snapshot(
 }
 
 #[tauri::command]
-pub fn add_project_to_environment(
+pub async fn add_project_to_environment(
     env_id: i64,
     folder_path: String,
     excluded_directories: Option<Vec<String>>,
@@ -97,13 +98,15 @@ pub fn add_project_to_environment(
         .map_err(|_| "Falha ao acessar estado do banco".to_string())?
         .clone();
 
-    index_project_in_env(&db_path, env_id, PathBuf::from(folder_path), excluded_directories.as_deref().unwrap_or(&[]))?;
-    relink_environment(&db_path, env_id)?;
-    build_snapshot(&db_path, env_id)
+    tauri::async_runtime::spawn_blocking(move || {
+        index_project_in_env(&db_path, env_id, PathBuf::from(folder_path), excluded_directories.as_deref().unwrap_or(&[]))?;
+        relink_environment(&db_path, env_id)?;
+        build_snapshot(&db_path, env_id)
+    }).await.map_err(|e| format!("Falha ao analisar projeto: {e}"))?
 }
 
 #[tauri::command]
-pub fn rescan_project(
+pub async fn rescan_project(
     project_id: i64,
     excluded_directories: Option<Vec<String>>,
     state: State<'_, AppState>,
@@ -114,6 +117,7 @@ pub fn rescan_project(
         .map_err(|_| "Falha ao acessar estado do banco".to_string())?
         .clone();
 
+    tauri::async_runtime::spawn_blocking(move || {
     let envs = storage::list_environments(&db_path).map_err(|e| e.to_string())?;
     for env in envs {
         let projs = storage::list_projects_for_env(&db_path, env.id).map_err(|e| e.to_string())?;
@@ -125,6 +129,7 @@ pub fn rescan_project(
     }
 
     Err("Projeto nao encontrado.".to_string())
+    }).await.map_err(|e| format!("Falha ao reanalisar projeto: {e}"))?
 }
 
 #[tauri::command]
@@ -174,6 +179,87 @@ pub fn read_symbol_source(
 }
 
 #[tauri::command]
+pub fn check_editor_executable(executable: String) -> Result<(), String> {
+    let path = Path::new(&executable);
+    if !path.is_absolute() || !path.is_file() {
+        return Err("Selecione um executável local existente.".into());
+    }
+    #[cfg(target_os = "windows")]
+    if !path.extension().and_then(|e| e.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+        return Err("Selecione um arquivo executável .exe.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_in_editor(
+    executable: String, editor_kind: String, file_path: String, line: usize,
+    environment_id: i64, state: State<'_, AppState>,
+) -> Result<(), String> {
+    check_editor_executable(executable.clone())?;
+    let db_path = state.db_path.lock().map_err(|_| "Falha ao acessar estado do banco".to_string())?.clone();
+    let file = std::fs::canonicalize(&file_path).map_err(|e| format!("Arquivo indisponível: {e}"))?;
+    if !file.is_file() { return Err("O caminho selecionado não é um arquivo.".into()); }
+    let projects = storage::list_projects_for_env(&db_path, environment_id).map_err(|e| e.to_string())?;
+    if !projects.iter().filter_map(|project| std::fs::canonicalize(&project.root_path).ok()).any(|root| file.starts_with(root)) {
+        return Err("O arquivo não pertence a um projeto deste ambiente.".into());
+    }
+    let mut command = std::process::Command::new(executable);
+    command.args(editor_arguments(&editor_kind, &file, line)?);
+    command.spawn().map_err(|e| format!("Não foi possível iniciar o editor: {e}"))?;
+    Ok(())
+}
+
+fn editor_arguments(editor_kind: &str, file: &Path, line: usize) -> Result<Vec<std::ffi::OsString>, String> {
+    let file_arg = file.as_os_str().to_os_string();
+    match editor_kind {
+        "vscode" => Ok(vec!["--goto".into(), format!("{}:{}:1", file.display(), line.max(1)).into()]),
+        "intellij" => Ok(vec!["--line".into(), line.max(1).to_string().into(), file_arg]),
+        "custom" => Ok(vec![file_arg]),
+        _ => Err("Tipo de editor não reconhecido.".into()),
+    }
+}
+
+#[cfg(test)]
+mod editor_tests {
+    use super::*;
+    #[test]
+    fn editor_arguments_preserve_spaces_and_position() {
+        let file = Path::new("C:/Local Project/Example.java");
+        assert_eq!(editor_arguments("vscode", file, 42).unwrap(), vec!["--goto", "C:/Local Project/Example.java:42:1"]);
+        assert_eq!(editor_arguments("intellij", file, 42).unwrap(), vec!["--line", "42", "C:/Local Project/Example.java"]);
+        assert_eq!(editor_arguments("custom", file, 0).unwrap(), vec!["C:/Local Project/Example.java"]);
+        assert!(editor_arguments("unknown", file, 1).is_err());
+    }
+
+    #[test]
+    fn indexing_and_freshness_follow_the_real_project_state() {
+        let suffix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let temp = std::env::temp_dir().join(format!("grapho-freshness-integration-{suffix}"));
+        let project = temp.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let source = project.join("Example.java");
+        std::fs::write(&source, "class Example { void original() {} }").unwrap();
+        let (branch, commit) = local_git_context(&project);
+        assert!(branch.is_none() && commit.is_none(), "A non-Git folder must not invent repository context");
+        let database = temp.join("session.db");
+        storage::initialize_database(&database).unwrap();
+        let env = storage::create_environment(&database, "Test", "", "sky", "layers", 1).unwrap();
+        let indexed = index_project_in_env(&database, env.id, project.clone(), &[]).unwrap();
+        assert_eq!(inspect_environment_freshness(&database, env.id, &[]).unwrap()[0].state, "current");
+        std::fs::write(&source, "class Example { void changed() {} }").unwrap();
+        assert_eq!(inspect_environment_freshness(&database, env.id, &[]).unwrap()[0].state, "changed");
+        index_project_in_env(&database, env.id, project.clone(), &[]).unwrap();
+        assert_eq!(inspect_environment_freshness(&database, env.id, &[]).unwrap()[0].state, "current");
+        let symbols = storage::query_symbols_for_env(&database, env.id).unwrap();
+        assert!(symbols.iter().any(|s| s.project_id == indexed.id && s.methods.iter().any(|m| m.name == "changed")));
+        std::fs::remove_dir_all(&project).unwrap();
+        assert_eq!(inspect_environment_freshness(&database, env.id, &[]).unwrap()[0].state, "unavailable");
+        std::fs::remove_dir_all(&temp).unwrap();
+    }
+}
+
+#[tauri::command]
 pub fn get_storage_stats(state: State<'_, AppState>) -> Result<StorageStats, String> {
     let db_path = state
         .db_path
@@ -205,8 +291,11 @@ fn index_project_in_env(
     if excluded_directories.iter().any(|name| name.trim().is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\')) {
         return Err("Informe apenas nomes de pastas nas exclusões, sem caminhos.".to_string());
     }
+    let before = crate::scanner::project_fingerprint(&root, excluded_directories).ok();
     let scanned = scan_project_directory_with_exclusions(&root, excluded_directories)?;
     let symbols = parse_java_files(&scanned.project_name, &scanned.java_files);
+    let after = crate::scanner::project_fingerprint(&root, excluded_directories).ok();
+    let stable = if before.is_some() && before == after { after } else { None };
 
     let methods_count: usize = symbols.iter().map(|s| s.methods.len()).sum();
     let entrypoints_count: usize = symbols
@@ -249,7 +338,65 @@ fn index_project_in_env(
         scan_duration_ms: started.elapsed().as_millis() as u64,
     };
 
-    storage::upsert_project_and_symbols(db_path, &record, &symbols).map_err(|e| e.to_string())
+    storage::upsert_project_and_symbols(db_path, &record, &symbols, stable.as_deref()).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFreshness {
+    pub project_id: i64,
+    pub state: String,
+    pub detail: Option<String>,
+    pub git_branch: Option<String>,
+    pub git_commit: Option<String>,
+}
+
+fn local_git_context(root: &Path) -> (Option<String>, Option<String>) {
+    fn read_git(root: &Path, args: &[&str]) -> Option<String> {
+        let mut command = std::process::Command::new("git");
+        command.arg("-C").arg(root).args(["-c", "core.fsmonitor=false"]).args(args)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_COMMON_DIR").env_remove("GIT_OBJECT_DIRECTORY");
+        #[cfg(windows)]
+        { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
+        let output = command.output().ok()?;
+        if !output.status.success() { return None; }
+        let value = String::from_utf8(output.stdout).ok()?.trim().to_string();
+        if value.is_empty() { None } else { Some(value) }
+    }
+    let branch = read_git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    let commit = read_git(root, &["rev-parse", "--verify", "HEAD"])
+        .filter(|value| value.len() >= 7 && value.chars().all(|ch| ch.is_ascii_hexdigit()));
+    (branch, commit)
+}
+
+#[tauri::command]
+pub async fn check_environment_freshness(
+    env_id: i64, excluded_directories: Option<Vec<String>>, state: State<'_, AppState>,
+) -> Result<Vec<ProjectFreshness>, String> {
+    let db_path = state.db_path.lock().map_err(|_| "Falha ao acessar estado do banco".to_string())?.clone();
+    let excluded = excluded_directories.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || inspect_environment_freshness(&db_path, env_id, &excluded))
+        .await.map_err(|e| format!("Falha ao verificar arquivos: {e}"))?
+}
+
+fn inspect_environment_freshness(db_path: &Path, env_id: i64, excluded: &[String]) -> Result<Vec<ProjectFreshness>, String> {
+        let projects = storage::list_projects_for_env(db_path, env_id).map_err(|e| e.to_string())?;
+        Ok(projects.into_iter().map(|project| {
+            let baseline = storage::project_fingerprint(db_path, project.id);
+            let current = crate::scanner::project_fingerprint(Path::new(&project.root_path), excluded);
+            let (state, detail) = match (baseline, current) {
+                (_, Err(error)) => ("unavailable", Some(error)),
+                (Err(error), _) => ("unavailable", Some(error.to_string())),
+                (Ok(None), _) => ("unknown", Some("Reindexe para estabelecer uma referência de comparação.".into())),
+                (Ok(Some(before)), Ok(after)) if before == after => ("current", None),
+                (Ok(Some(_)), Ok(_)) => ("changed", Some("Arquivos ou filtros mudaram desde a análise.".into())),
+            };
+            let (git_branch, git_commit) = if state == "unavailable" { (None, None) } else { local_git_context(Path::new(&project.root_path)) };
+            ProjectFreshness { project_id: project.id, state: state.into(), detail, git_branch, git_commit }
+        }).collect())
 }
 
 fn relink_environment(db_path: &Path, env_id: i64) -> Result<(), String> {

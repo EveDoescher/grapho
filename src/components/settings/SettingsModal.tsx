@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Cpu,
+  Code2,
   Database,
   Info,
   Keyboard,
   Moon,
+  Monitor,
   Palette,
   ShieldCheck,
   Sun,
@@ -13,8 +15,9 @@ import {
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { apiGetStorageStats, apiVacuumDatabase } from "../../lib/tauriClient";
 import type { StorageStats } from "../../types/grapho";
+import { EditorSettings } from "./EditorSettings";
 
-type SettingsSection = "appearance" | "indexing" | "storage" | "about";
+type SettingsSection = "appearance" | "editors" | "indexing" | "storage" | "about";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -25,10 +28,13 @@ function formatBytes(bytes: number): string {
 export function SettingsModal() {
   const open = useWorkspaceStore((s) => s.settingsOpen);
   const setOpen = useWorkspaceStore((s) => s.setSettingsOpen);
-  const theme = useWorkspaceStore((s) => s.theme);
-  const toggleTheme = useWorkspaceStore((s) => s.toggleTheme);
+  const initialSection = useWorkspaceStore(s => s.settingsInitialSection);
+  const themePreference = useWorkspaceStore((s) => s.themePreference);
+  const setThemePreference = useWorkspaceStore((s) => s.setThemePreference);
   const showSupportLayer = useWorkspaceStore((s) => s.showSupportLayer);
   const setShowSupportLayer = useWorkspaceStore((s) => s.setShowSupportLayer);
+  const monitoringEnabled = useWorkspaceStore(s => s.monitoringEnabled);
+  const setMonitoringEnabled = useWorkspaceStore(s => s.setMonitoringEnabled);
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const excludedDirectories = useWorkspaceStore(s => s.excludedDirectories);
@@ -43,6 +49,8 @@ export function SettingsModal() {
   const [section, setSection] = useState<SettingsSection>("appearance");
   const [stats, setStats] = useState<StorageStats | null>(null);
   const [optimizing, setOptimizing] = useState(false);
+
+  useEffect(() => { if (open) setSection(initialSection); }, [open, initialSection]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -71,6 +79,7 @@ export function SettingsModal() {
 
   const nav: { id: SettingsSection; label: string; Icon: typeof Palette }[] = [
     { id: "appearance", label: "Aparencia", Icon: Palette },
+    { id: "editors", label: "Editores externos", Icon: Code2 },
     { id: "indexing", label: "Analise e Filtros", Icon: Cpu },
     { id: "storage", label: "Armazenamento Local", Icon: Database },
     { id: "about", label: "Atalhos e Sobre", Icon: Info },
@@ -103,7 +112,7 @@ export function SettingsModal() {
         aria-modal="true"
         onKeyDown={(e) => {
           if (e.key !== "Tab") return;
-          const items = [...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input, select, [tabindex="0"]') ?? [])];
+          const items = [...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]') ?? [])];
           const first = items[0]; const last = items[items.length - 1];
           if (e.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) { e.preventDefault(); last?.focus(); }
           else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
@@ -154,34 +163,37 @@ export function SettingsModal() {
           <div className="flex-1 space-y-5 overflow-y-auto p-5">
             {storageError && section === "storage" && <p role="alert" className="text-[12px] text-ink">Não foi possível acessar o armazenamento: {storageError}</p>}
             {storageStatus && section === "storage" && <p role="status" className="text-[12px] text-ink">{storageStatus}</p>}
+            {section === "editors" && <EditorSettings />}
             {section === "appearance" && (
-              <div className="space-y-4">
-                <label className="flex items-center justify-between gap-3 text-[12px] text-ink">Tamanho do código <select className="input !w-24" value={codeFontSize} onChange={e => setCodeFontSize(Number(e.target.value))}>{[10,11,12,13,14,16,18,20].map(size => <option key={size} value={size}>{size} px</option>)}</select></label>
-                <label className="flex items-center justify-between gap-3 text-[12px] text-ink">Quebrar linhas longas no código <input type="checkbox" checked={codeWrap} onChange={e => setCodeWrap(e.target.checked)} /></label>
+              <div className="space-y-5">
                 <div>
                   <div className="text-[12.5px] font-semibold text-ink">
                     Tema da Interface
                   </div>
                   <p className="m-0 mt-0.5 text-[12px] text-ink-2">
-                    Alterne entre o modo Dark Fosco e Light Fosco em toda a aplicacao.
+                    Escolha um tema ou acompanhe a aparência do sistema operacional.
                   </p>
-                  <div className="mt-3 grid grid-cols-2 gap-3">
+                  <div className="mt-3 grid grid-cols-3 gap-2.5">
                     <button
                       type="button"
-                      onClick={() => theme !== "dark" && toggleTheme()}
-                      className="flex cursor-pointer items-center gap-3 rounded-xl border p-3 text-left transition-colors"
+                      onClick={() => setThemePreference("dark")}
+                      aria-pressed={themePreference === "dark"}
+                      className="flex cursor-pointer flex-col items-start gap-2 rounded-xl border p-3 text-left transition-colors"
                       style={{
-                        background: "var(--field)",
+                        background:
+                          themePreference === "dark"
+                            ? "color-mix(in srgb, var(--accent) 12%, var(--field))"
+                            : "var(--field)",
                         borderColor:
-                          theme === "dark" ? "var(--accent)" : "var(--line-strong)",
+                          themePreference === "dark" ? "var(--accent)" : "var(--line-strong)",
                       }}
                     >
                       <Moon size={18} style={{ color: "var(--c-sky)" }} />
                       <div>
                         <div className="text-[12.5px] font-semibold text-ink">
-                          Dark Fosco
+                          Escuro Fosco
                         </div>
-                        <div className="text-[11px] text-ink-3">
+                        <div className="mt-0.5 text-[11px] text-ink-3">
                           Grafite aveludado
                         </div>
                       </div>
@@ -189,31 +201,90 @@ export function SettingsModal() {
 
                     <button
                       type="button"
-                      onClick={() => theme !== "light" && toggleTheme()}
-                      className="flex cursor-pointer items-center gap-3 rounded-xl border p-3 text-left transition-colors"
+                      onClick={() => setThemePreference("light")}
+                      aria-pressed={themePreference === "light"}
+                      className="flex cursor-pointer flex-col items-start gap-2 rounded-xl border p-3 text-left transition-colors"
                       style={{
-                        background: "var(--field)",
+                        background:
+                          themePreference === "light"
+                            ? "color-mix(in srgb, var(--accent) 12%, var(--field))"
+                            : "var(--field)",
                         borderColor:
-                          theme === "light" ? "var(--accent)" : "var(--line-strong)",
+                          themePreference === "light" ? "var(--accent)" : "var(--line-strong)",
                       }}
                     >
                       <Sun size={18} style={{ color: "var(--c-amber)" }} />
                       <div>
                         <div className="text-[12.5px] font-semibold text-ink">
-                          Light Fosco
+                          Claro Fosco
                         </div>
-                        <div className="text-[11px] text-ink-3">
+                        <div className="mt-0.5 text-[11px] text-ink-3">
                           Papel fosco suave
                         </div>
                       </div>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setThemePreference("system")}
+                      aria-pressed={themePreference === "system"}
+                      className="flex cursor-pointer flex-col items-start gap-2 rounded-xl border p-3 text-left transition-colors"
+                      style={{
+                        background:
+                          themePreference === "system"
+                            ? "color-mix(in srgb, var(--accent) 12%, var(--field))"
+                            : "var(--field)",
+                        borderColor:
+                          themePreference === "system" ? "var(--accent)" : "var(--line-strong)",
+                      }}
+                    >
+                      <Monitor size={18} style={{ color: "var(--c-violet)" }} />
+                      <div>
+                        <div className="text-[12.5px] font-semibold text-ink">
+                          Sistema
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-ink-3">
+                          Automático pelo SO
+                        </div>
+                      </div>
+                    </button>
                   </div>
+                </div>
+
+                <div className="space-y-3 rounded-xl border border-line bg-field p-3.5">
+                  <div className="text-[12.5px] font-semibold text-ink">
+                    Leitura de Código
+                  </div>
+                  <label className="flex items-center justify-between gap-3 text-[12px] text-ink-2">
+                    <span>Tamanho da fonte do código</span>
+                    <select
+                      className="input !w-24"
+                      value={codeFontSize}
+                      onChange={(e) => setCodeFontSize(Number(e.target.value))}
+                    >
+                      {[10, 11, 12, 13, 14, 16, 18, 20].map((size) => (
+                        <option key={size} value={size}>
+                          {size} px
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex items-center justify-between gap-3 border-t border-line pt-2.5 text-[12px] text-ink-2">
+                    <span>Quebrar linhas longas automaticamente</span>
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 cursor-pointer accent-accent"
+                      checked={codeWrap}
+                      onChange={(e) => setCodeWrap(e.target.checked)}
+                    />
+                  </label>
                 </div>
               </div>
             )}
 
             {section === "indexing" && (
               <div className="space-y-4">
+                <label className="flex items-start justify-between gap-4 rounded-xl border border-line bg-field p-3.5"><span><span className="block text-[12.5px] font-semibold text-ink">Verificar alterações locais</span><span className="mt-1 block text-[11.5px] text-ink-2">Compara arquivos relevantes a cada 30 segundos enquanto o ambiente está aberto. A atualização da análise é manual.</span></span><input type="checkbox" className="mt-1 h-4 w-4" checked={monitoringEnabled} onChange={e => setMonitoringEnabled(e.target.checked)} /></label>
                 <label className="block text-[12px] text-ink">Pastas adicionais a ignorar<textarea className="input mt-2 !h-20" value={excludedDirectories} onChange={e => setExcludedDirectories(e.target.value)} placeholder="Uma pasta por linha, por exemplo: generated" /></label>
                 <p className="m-0 text-[11px] text-ink-2">Use nomes de pastas, sem caminhos. Aplicado ao adicionar ou reindexar projetos; não altera os arquivos originais. Os diretórios padrão abaixo continuam excluídos.</p>
                 <div className="flex items-start justify-between gap-4 rounded-xl border border-line bg-field p-3.5">

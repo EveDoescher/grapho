@@ -49,13 +49,12 @@ export function EnvTile({
       style={{
         width: size,
         height: size,
-        borderRadius: Math.round(size * 0.28),
-        background: `color-mix(in srgb, ${c} 20%, transparent)`,
-        border: `1px solid color-mix(in srgb, ${c} 40%, transparent)`,
+        borderRadius: Math.round(size * 0.27),
+        background: `color-mix(in srgb, ${c} 17%, var(--island-2))`,
         color: c,
       }}
     >
-      <Icon size={Math.round(size * 0.5)} strokeWidth={1.7} />
+      <Icon size={Math.round(size * 0.48)} strokeWidth={1.75} />
     </span>
   );
 }
@@ -82,14 +81,13 @@ export function RoleBadge({ stereotype }: { stereotype: Stereotype }) {
   const Icon = meta.Icon;
   return (
     <span
-      className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium"
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-[11px] font-medium"
       style={{
         color: c,
         background: `color-mix(in srgb, ${c} 16%, transparent)`,
-        border: `1px solid color-mix(in srgb, ${c} 34%, transparent)`,
       }}
     >
-      <Icon size={11} strokeWidth={1.8} />
+      <Icon size={14} strokeWidth={1.85} />
       {meta.label}
     </span>
   );
@@ -97,7 +95,7 @@ export function RoleBadge({ stereotype }: { stereotype: Stereotype }) {
 
 export function BoundaryIcon({
   kind,
-  size = 16,
+  size = 19,
 }: {
   kind: string;
   size?: number;

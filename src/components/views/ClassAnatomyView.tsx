@@ -1,5 +1,10 @@
 import { ROUTED_EDGE_TYPES } from "../shared/RoutedEdge";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  applyElkLayoutToGraph,
+  buildElkGraphWithSeparatedPorts,
+  LABEL_CLEARANCE,
+} from "../../lib/edgeRouting";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -14,6 +19,7 @@ import {
   type Edge,
   type Node,
   type NodeProps,
+  type Viewport,
 } from "@xyflow/react";
 import ELK from "elkjs/lib/elk.bundled.js";
 import {
@@ -429,7 +435,10 @@ function estimateClassNodeHeight(
   );
 }
 
+const classViewports = new Map<string, Viewport>();
+
 function ClassDiagramCanvasInner({
+  viewKey,
   focalSymbol,
   projectsById,
   direction,
@@ -442,6 +451,7 @@ function ClassDiagramCanvasInner({
   expandedMemberIds,
   onToggleAllMembers,
 }: {
+  viewKey: string;
   focalSymbol: SymbolRecord;
   projectsById: Map<number, ProjectRecord>;
   direction: DiagramDirection;
@@ -463,6 +473,8 @@ function ClassDiagramCanvasInner({
   const setInspectorTab = useWorkspaceStore((s) => s.setInspectorTab);
   const { fitView } = useReactFlow();
 
+  const initialViewport = useRef(classViewports.get(viewKey));
+  const viewportInitialized = useRef(Boolean(initialViewport.current));
   const [layoutNodes, setLayoutNodes] = useState<Node[]>([]);
   const [layoutEdges, setLayoutEdges] = useState<Edge[]>([]);
 
@@ -709,38 +721,23 @@ function ClassDiagramCanvasInner({
     let cancelled = false;
 
     const runLayout = async () => {
-      const graph = {
-        id: "uml-class-diagram",
-        layoutOptions: {
-          "elk.algorithm": "layered",
-          "elk.edgeRouting": "ORTHOGONAL",
-          "elk.direction": direction,
-          "elk.layered.spacing.nodeNodeBetweenLayers": direction === "RIGHT" ? "195" : "155",
-          "elk.spacing.nodeNode": "86",
-          "elk.layered.spacing.edgeNodeBetweenLayers": "54",
-          "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
-          "elk.padding": "[top=48,left=48,bottom=48,right=48]",
-        },
-        children: rawDiagram.nodes.map((n) => ({
-          id: n.id,
-          width: n.w,
-          height: n.h,
-        })),
-        edges: rawDiagram.edges.map((e) => ({
-          id: e.id,
-          sources: [e.source],
-          targets: [e.target],
-          labels: e.label ? [{ id: e.id + "-label", text: String(e.label), width: Math.min(240, String(e.label).length * 7 + 20), height: 36 }] : [],
-        })),
-      };
+      const graph = buildElkGraphWithSeparatedPorts(
+        "uml-class-diagram",
+        rawDiagram.nodes.map((n) => ({ id: n.id, width: n.w, height: n.h })),
+        rawDiagram.edges,
+        direction,
+        LABEL_CLEARANCE,
+        76
+      );
 
       const laidOut = await elk.layout(graph);
       if (cancelled) return;
 
-      const posMap = new Map<string, { x: number; y: number }>();
-      for (const c of laidOut.children ?? []) {
-        posMap.set(c.id, { x: c.x ?? 0, y: c.y ?? 0 });
-      }
+      const { posMap, edges: routedEdges } = applyElkLayoutToGraph(
+        laidOut,
+        rawDiagram.nodes,
+        rawDiagram.edges
+      );
 
       setLayoutNodes(
         rawDiagram.nodes.map((n) => ({
@@ -748,13 +745,7 @@ function ClassDiagramCanvasInner({
           position: posMap.get(n.id) ?? { x: 0, y: 0 },
         }))
       );
-      const routed = new Map((laidOut.edges ?? []).map(edge => [edge.id, edge]));
-      setLayoutEdges(rawDiagram.edges.map(edge => {
-        const layout = routed.get(edge.id); const section = layout?.sections?.[0]; const label = layout?.labels?.[0];
-        return {...edge, type: "routed", data: { ...edge.data,
-          route: section ? [section.startPoint, ...(section.bendPoints ?? []), section.endPoint] : undefined,
-          labelPoint: label && label.x !== undefined && label.y !== undefined ? {x: label.x + (label.width ?? 0) / 2, y: label.y + (label.height ?? 0) / 2} : undefined }};
-      }));
+      setLayoutEdges(routedEdges);
     };
 
     runLayout();
@@ -764,8 +755,9 @@ function ClassDiagramCanvasInner({
   }, [rawDiagram, direction]);
 
   useEffect(() => {
-    if (layoutNodes.length === 0) return;
+    if (layoutNodes.length === 0 || viewportInitialized.current) return;
     const t = setTimeout(() => {
+      viewportInitialized.current = true;
       fitView({ padding: 0.15, minZoom: 0.75, maxZoom: 1, duration: 280 });
     }, 50);
     return () => clearTimeout(t);
@@ -782,8 +774,8 @@ function ClassDiagramCanvasInner({
       onNodeDoubleClick={(_, node) => selectSymbol(node.id)}
       minZoom={0.18}
       maxZoom={1.65}
-      fitView
-      fitViewOptions={{ minZoom: 0.75, maxZoom: 1 }}
+      defaultViewport={initialViewport.current}
+      onMoveEnd={(_, viewport) => classViewports.set(viewKey, viewport)}
       proOptions={{ hideAttribution: true }}
     >
       <Background variant={BackgroundVariant.Dots} gap={22} size={1.35} color={dotColor} />
@@ -1053,6 +1045,7 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
       <div className="relative min-h-0 flex-1">
         <ReactFlowProvider>
           <ClassDiagramCanvasInner
+            viewKey={viewKey}
             focalSymbol={focalSymbol}
             projectsById={projectsById}
             direction={direction}

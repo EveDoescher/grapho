@@ -40,6 +40,12 @@ import {
 import { readCssVar, readThemeColor } from "../../lib/palette";
 import { LanguageIcon, TechIconOnly } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
+import { ROUTED_EDGE_TYPES } from "../shared/RoutedEdge";
+import {
+  applyElkLayoutToGraph,
+  buildElkGraphWithSeparatedPorts,
+  LABEL_CLEARANCE,
+} from "../../lib/edgeRouting";
 import { PayloadStudioPanel } from "../payload-studio/PayloadStudioPanel";
 import type { ProjectRecord, SymbolField, SymbolRecord } from "../../types/grapho";
 
@@ -627,38 +633,29 @@ function ContractCanvasInner({
     let cancelled = false;
 
     const run = async () => {
-      const laidOut = await elk.layout({
-        id: "contract-dataflow",
-        layoutOptions: {
-          "elk.algorithm": "layered",
-          "elk.direction": "RIGHT",
-          "elk.layered.spacing.nodeNodeBetweenLayers": "145",
-          "elk.spacing.nodeNode": "64",
-          "elk.padding": "[top=40,left=40,bottom=40,right=40]",
-        },
-        children: rawGraph.gNodes.map((n) => ({
-          id: n.id,
-          width: n.w,
-          height: n.h,
-        })),
-        edges: rawGraph.gEdges.map((e) => ({
-          id: e.id,
-          sources: [e.source],
-          targets: [e.target],
-        })),
-      });
+      const graph = buildElkGraphWithSeparatedPorts(
+        "contract-dataflow",
+        rawGraph.gNodes.map((n) => ({ id: n.id, width: n.w, height: n.h })),
+        rawGraph.gEdges,
+        "RIGHT",
+        LABEL_CLEARANCE,
+        72
+      );
+      const laidOut = await elk.layout(graph);
       if (cancelled) return;
-      const posMap = new Map<string, { x: number; y: number }>();
-      for (const c of laidOut.children ?? []) {
-        posMap.set(c.id, { x: c.x ?? 0, y: c.y ?? 0 });
-      }
+
+      const { posMap, edges: routedEdges } = applyElkLayoutToGraph(
+        laidOut,
+        rawGraph.gNodes,
+        rawGraph.gEdges
+      );
       setNodes(
         rawGraph.gNodes.map((n) => ({
           ...n,
           position: posMap.get(n.id) ?? { x: 0, y: 0 },
         }))
       );
-      setEdges(rawGraph.gEdges);
+      setEdges(routedEdges);
     };
 
     run();
@@ -680,6 +677,7 @@ function ContractCanvasInner({
       nodes={nodes}
       edges={edges}
       nodeTypes={CONTRACT_NODE_TYPES}
+      edgeTypes={ROUTED_EDGE_TYPES}
       minZoom={0.25}
       maxZoom={1.6}
       fitView

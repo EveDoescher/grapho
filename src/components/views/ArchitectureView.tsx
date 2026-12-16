@@ -35,6 +35,12 @@ import {
   languageLabel,
 } from "../icons/LanguageIcon";
 import { EmptyCanvasArt } from "../icons/Illustrations";
+import { ROUTED_EDGE_TYPES } from "../shared/RoutedEdge";
+import {
+  corridorWidthForLabels,
+  routeZoneEdges,
+  type NodeBox,
+} from "../../lib/edgeRouting";
 
 /* ============================================================================
    CUSTOM SPATIAL NODES FOR THE ARCHITECTURE CANVAS
@@ -598,11 +604,25 @@ function InnerArchitectureCanvas() {
       }
     }
 
+    // Corridor widths come from the widest label that really lives in each
+    // corridor (measured text + clearance on both sides). Project-to-project
+    // links stay inside the center column and do not widen any corridor.
+    const inboundLabels = rawEdges
+      .filter((re) => re.source.startsWith("in::"))
+      .map((re) => re.label);
+    const outboundLabels = rawEdges
+      .filter((re) => re.target.startsWith("out::"))
+      .map((re) => re.label);
+
+    const leftGap = corridorWidthForLabels(inboundLabels);
+    const rightGap = corridorWidthForLabels(outboundLabels);
+
     const X_LEFT = 48;
-    const X_CENTER = 480;
-    const X_RIGHT = 1070;
+    const X_CENTER = X_LEFT + 290 + leftGap;
+    const X_RIGHT = X_CENTER + 430 + rightGap;
 
     const builtNodes: Node[] = [];
+    const nodeBoxes: NodeBox[] = [];
 
     // Position Center Projects vertically with exact dynamic heights
     let centerY = 84;
@@ -622,6 +642,9 @@ function InnerArchitectureCanvas() {
 
       const nodeId = `proj::${proj.id}`;
       const coord = [proj.groupId, proj.artifactId].filter(Boolean).join(":");
+
+      const estimatedHeight =
+        245 + (isExpanded ? packages.length * 30 + 16 : 0);
 
       builtNodes.push({
         id: nodeId,
@@ -644,15 +667,21 @@ function InnerArchitectureCanvas() {
           onOpenLayers: openLayersForProject,
         },
       });
+      nodeBoxes.push({
+        id: nodeId,
+        x: X_CENTER,
+        y: centerY,
+        width: 430,
+        height: estimatedHeight,
+      });
 
-      const estimatedHeight =
-        245 + (isExpanded ? packages.length * 30 + 16 : 0);
-      centerY += estimatedHeight + 40;
+      centerY += estimatedHeight + 76;
     }
 
     // Position Left Entry Ports
     let leftY = 92;
     for (const ing of inboundGroups) {
+      const h = 86 + ing.items.length * 32;
       builtNodes.push({
         id: ing.id,
         type: "archEntryPort",
@@ -668,7 +697,14 @@ function InnerArchitectureCanvas() {
           onOpenFlow: openFlowForSymbol,
         },
       });
-      leftY += 100 + ing.items.length * 32 + 32;
+      nodeBoxes.push({
+        id: ing.id,
+        x: X_LEFT,
+        y: leftY,
+        width: 290,
+        height: h,
+      });
+      leftY += h + 42;
     }
 
     // Position Right External Systems
@@ -676,6 +712,7 @@ function InnerArchitectureCanvas() {
     for (const outg of outboundGroups) {
       const title =
         outg.kind === "DB" ? "Persistencia & Tabelas SQL" : "Mainframe IBM CICS";
+      const h = 88 + outg.items.length * 30;
       builtNodes.push({
         id: outg.id,
         type: "archExternal",
@@ -693,7 +730,14 @@ function InnerArchitectureCanvas() {
           onOpenFlow: openFlowForSymbol,
         },
       });
-      rightY += 100 + outg.items.length * 30 + 32;
+      nodeBoxes.push({
+        id: outg.id,
+        x: X_RIGHT,
+        y: rightY,
+        width: 300,
+        height: h,
+      });
+      rightY += h + 44;
     }
 
     const totalHeight = Math.max(centerY, leftY, rightY, 440) + 28;
@@ -789,9 +833,11 @@ function InnerArchitectureCanvas() {
       };
     });
 
+    const routedEdges = routeZoneEdges(nodeBoxes, builtEdges);
+
     return {
       nodes: [...zoneBackdrops, ...builtNodes],
-      edges: builtEdges,
+      edges: routedEdges,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot, filterProjectId, expandedProjects, focusedNodeId, theme]);
@@ -879,6 +925,7 @@ function InnerArchitectureCanvas() {
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        edgeTypes={ROUTED_EDGE_TYPES}
         onNodeClick={(_, node) => {
           if (node.type === "archZone") return;
           setFocusedNodeId((prev) => (prev === node.id ? null : node.id));

@@ -311,7 +311,7 @@ export function Sidebar({ width }: { width: number }) {
                     <LanguageIcon
                       language={proj.primaryLanguage}
                       version={proj.languageVersion}
-                      size={22}
+                      size={28}
                     />
                     <button
                       type="button"
@@ -329,7 +329,7 @@ export function Sidebar({ width }: { width: number }) {
                       <div className="flex items-center gap-1.5 font-mono text-[10px] text-ink-3">
                         <span>{proj.classesCount} classes</span>
                         {proj.technologies.slice(0, 3).map((t) => (
-                          <TechIconOnly key={t} tech={t} size={12} />
+                          <TechIconOnly key={t} tech={t} size={16} />
                         ))}
                       </div>
                     </button>

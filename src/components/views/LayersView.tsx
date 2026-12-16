@@ -221,6 +221,13 @@ const LayerSymbolNode = memo(function LayerSymbolNode({
   );
 });
 
+import { ROUTED_EDGE_TYPES } from "../shared/RoutedEdge";
+import {
+  corridorWidthForLabels,
+  routeZoneEdges,
+  type NodeBox,
+} from "../../lib/edgeRouting";
+
 const LAYER_NODE_TYPES = {
   layerSwimlane: LayerSwimlaneNode,
   layerSymbol: LayerSymbolNode,
@@ -290,9 +297,14 @@ function LayersCanvasInner({
     }
 
     const LANE_WIDTH = 324;
-    const LANE_GAP = 104;
+    // Lane gap follows the widest wire label that can appear between lanes
+    // (measured text + clearance), instead of a fixed number.
+    const wireLabels: string[] = [];
+    for (const meta of callersMap.values()) wireLabels.push(`chama (${meta.count})`);
+    for (const meta of depsMap.values()) wireLabels.push(`consome (${meta.count})`);
+    const LANE_GAP = corridorWidthForLabels(wireLabels, 120);
     const HEADER_OFFSET = 86;
-    const CARD_STEP_Y = 112;
+    const CARD_STEP_Y = 116;
 
     const symbolsByLayer = new Map<string, SymbolRecord[]>();
     let maxRows = 1;
@@ -307,6 +319,7 @@ function LayersCanvasInner({
     const laneHeight = Math.max(420, HEADER_OFFSET + maxRows * CARD_STEP_Y + 32);
 
     const outNodes: Node[] = [];
+    const nodeBoxes: NodeBox[] = [];
 
     visibleLayers.forEach((layer, colIdx) => {
       const laneX = 36 + colIdx * (LANE_WIDTH + LANE_GAP);
@@ -336,12 +349,15 @@ function LayersCanvasInner({
         const dep = depsMap.get(sym.id);
         const isRelated = isSelected || !!caller || !!dep;
 
+        const cardX = laneX + (LANE_WIDTH - 276) / 2;
+        const cardY = 24 + HEADER_OFFSET + rowIdx * CARD_STEP_Y;
+
         outNodes.push({
           id: sym.id,
           type: "layerSymbol",
           position: {
-            x: laneX + (LANE_WIDTH - 276) / 2,
-            y: 24 + HEADER_OFFSET + rowIdx * CARD_STEP_Y,
+            x: cardX,
+            y: cardY,
           },
           data: {
             symbol: sym,
@@ -355,6 +371,13 @@ function LayersCanvasInner({
             onOpenFlow: () => focusSymbolInTab(sym.id, "flow"),
             onOpenClass: () => focusSymbolInTab(sym.id, "class-diagram"),
           },
+        });
+        nodeBoxes.push({
+          id: sym.id,
+          x: cardX,
+          y: cardY,
+          width: 276,
+          height: 92,
         });
       });
     });
@@ -465,7 +488,7 @@ function LayersCanvasInner({
       }
     }
 
-    return { nodes: outNodes, edges: outEdges };
+    return { nodes: outNodes, edges: routeZoneEdges(nodeBoxes, outEdges) };
   }, [
     snapshot,
     filterProjectId,
@@ -511,6 +534,7 @@ function LayersCanvasInner({
         nodes={nodes}
         edges={edges}
         nodeTypes={LAYER_NODE_TYPES}
+        edgeTypes={ROUTED_EDGE_TYPES}
         onNodeClick={(_, node) => {
           if (node.type === "layerSymbol") {
             selectSymbol(node.id);

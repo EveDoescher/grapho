@@ -2,11 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
+  AlertCircle,
+  RefreshCw,
   Boxes,
   ChevronRight,
   FolderKanban,
   FolderPlus,
   GitFork,
+  GitBranch,
   Layers,
   Network,
   Orbit,
@@ -31,9 +34,9 @@ import { SettingsModal } from "./components/settings/SettingsModal";
 import { EnvTile } from "./components/icons/EnvIcons";
 import { LanguageIcon } from "./components/icons/LanguageIcon";
 import { SymbolIcon } from "./components/icons/SymbolIcon";
-import { ThemeToggle } from "./components/shared/ThemeToggle";
 import { useWorkspaceStore } from "./stores/useWorkspaceStore";
 import type { ToolRailSection, WorkspaceTab } from "./types/grapho";
+import { isTauriRuntime } from "./lib/tauriClient";
 
 function useResize(initial: number, min: number, max: number, dir: 1 | -1) {
   const [width, setWidth] = useState(initial);
@@ -78,6 +81,11 @@ export function App() {
   const errorMessage = useWorkspaceStore((s) => s.errorMessage);
   const selectedSymbolId = useWorkspaceStore((s) => s.selectedSymbolId);
   const selectedMethodName = useWorkspaceStore((s) => s.selectedMethodName);
+  const monitoringEnabled = useWorkspaceStore(s => s.monitoringEnabled);
+  const freshness = useWorkspaceStore(s => s.freshness);
+  const freshnessChecking = useWorkspaceStore(s => s.freshnessChecking);
+  const freshnessError = useWorkspaceStore(s => s.freshnessError);
+  const checkFreshness = useWorkspaceStore(s => s.checkFreshness);
 
   const canGoBack = useWorkspaceStore((s) => s.canGoBack);
   const canGoForward = useWorkspaceStore((s) => s.canGoForward);
@@ -99,6 +107,15 @@ export function App() {
   useEffect(() => {
     loadEnvironments();
   }, [loadEnvironments]);
+
+  useEffect(() => {
+    if (!activeSnapshot || !monitoringEnabled || !isTauriRuntime()) return;
+    void checkFreshness();
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void checkFreshness(); }, 30000);
+    const onFocus = () => { if (document.visibilityState === "visible") void checkFreshness(); };
+    document.addEventListener("visibilitychange", onFocus);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onFocus); };
+  }, [activeSnapshot, monitoringEnabled, checkFreshness]);
 
   // Global Alt+Left / Alt+Right history navigation
   useEffect(() => {
@@ -122,6 +139,7 @@ export function App() {
   const selectedProject = selectedSymbol
     ? projects.find((p) => p.id === selectedSymbol.projectId) ?? null
     : null;
+  const selectedGit = selectedProject ? freshness.find(f => f.projectId === selectedProject.id) : null;
 
   const tabs: { id: WorkspaceTab; label: string; icon: typeof Network; color: string }[] = [
     { id: "systems", label: "Arquitetura", icon: Network, color: "sky" },
@@ -240,8 +258,6 @@ export function App() {
             <FolderPlus size={15} strokeWidth={1.8} />
             {isIndexing ? "Indexando..." : "Adicionar projeto"}
           </button>
-
-          <ThemeToggle />
 
           <button
             type="button"
@@ -375,8 +391,13 @@ export function App() {
             </>
           )}
         </div>
-        <div className="shrink-0 font-mono text-[10.5px] text-ink-3">
-          {projects.length} projeto(s) · {symbols.length} estruturas · somente leitura
+        <div className="flex shrink-0 items-center gap-2 text-[10.5px] text-ink-3">
+          {selectedGit && (selectedGit.gitBranch || selectedGit.gitCommit) && <span className="hidden max-w-48 items-center gap-1 truncate font-mono lg:inline-flex" title={[selectedGit.gitBranch, selectedGit.gitCommit].filter(Boolean).join(" · ")}><GitBranch size={12} />{selectedGit.gitBranch ?? "HEAD destacado"}{selectedGit.gitCommit ? ` · ${selectedGit.gitCommit.slice(0, 8)}` : ""}</span>}
+          {isTauriRuntime() && <button type="button" className="btn btn-ghost !h-6 !px-1.5" onClick={() => { setActiveTab("projects"); }} title={freshnessError ?? "Ver estado dos projetos"}>
+            {freshness.some(f => f.state !== "current") || freshnessError ? <AlertCircle size={13} style={{color: "var(--c-amber)"}} /> : <RefreshCw size={12} />}
+            {isIndexing ? "Analisando…" : freshnessChecking ? "Verificando arquivos…" : !monitoringEnabled ? "Monitoramento pausado" : freshnessError ? "Verificação indisponível" : freshness.some(f => f.state === "changed") ? "Alterações detectadas" : freshness.some(f => f.state === "unavailable") ? "Projeto indisponível" : freshness.some(f => f.state === "unknown") ? "Reindexação necessária" : freshness.length === projects.length && projects.length ? "Arquivos verificados" : "Estado não verificado"}
+          </button>}
+          <span className="font-mono">{projects.length} projeto(s) · {symbols.length} estruturas · somente leitura</span>
         </div>
       </footer>
 

@@ -9,6 +9,14 @@ export type Stereotype =
   | "CLASS";
 
 export type ThemeMode = "dark" | "light";
+export type ThemePreference = ThemeMode | "system";
+export interface ProjectFreshness {
+  projectId: number;
+  state: "current" | "changed" | "unknown" | "unavailable";
+  detail: string | null;
+  gitBranch: string | null;
+  gitCommit: string | null;
+}
 
 export type WorkspaceTab =
   | "systems"

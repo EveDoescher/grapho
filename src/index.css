@@ -99,6 +99,7 @@
   --color-ink-2: var(--ink-2);
   --color-ink-3: var(--ink-3);
   --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
   --color-accent-ink: var(--accent-ink);
   --color-sky: var(--c-sky);
   --color-jade: var(--c-jade);
@@ -295,7 +296,8 @@
   .row:hover {
     background: var(--raised);
   }
-  .row[aria-selected="true"] {
+  .row[aria-selected="true"],
+  .row[aria-current="page"] {
     background: var(--select);
   }
 
@@ -335,4 +337,11 @@
 }
 .react-flow__attribution {
   display: none;
+}
+.react-flow__handle {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+.react-flow__edgelabel-renderer {
+  z-index: 25 !important;
 }

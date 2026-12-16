@@ -1,6 +1,8 @@
 use crate::models::MavenDependency;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::hash::{Hash, Hasher};
+use std::io::Read;
 use walkdir::{DirEntry, WalkDir};
 
 pub struct ScannedProjectFiles {
@@ -40,6 +42,36 @@ fn is_ignored_dir(entry: &DirEntry) -> bool {
             )
         })
         .unwrap_or(false)
+}
+
+/// A local fingerprint of relevant input bytes; never stores source content.
+pub fn project_fingerprint(root: &Path, excluded_directories: &[String]) -> Result<String, String> {
+    if !root.is_dir() { return Err(format!("Pasta indisponível: {}", root.display())); }
+    let mut paths = Vec::new();
+    for entry in WalkDir::new(root).follow_links(false).into_iter().filter_entry(|e|
+        e.depth() == 0 || (!is_ignored_dir(e) && !(e.file_type().is_dir() && excluded_directories.iter().any(|n| e.file_name().to_str() == Some(n.as_str()))))) {
+        let entry = entry.map_err(|e| format!("Não foi possível verificar os arquivos: {e}"))?;
+        if !entry.file_type().is_file() { continue; }
+        let path = entry.path();
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if matches!(ext.as_str(), "java" | "xml" | "xsd" | "wsdl" | "gradle" | "kts" | "properties" | "yml" | "yaml")
+            || matches!(filename, "Dockerfile" | "package.json" | "Cargo.toml") {
+            paths.push(path.to_path_buf());
+        }
+    }
+    paths.sort();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut excluded = excluded_directories.to_vec(); excluded.sort(); excluded.dedup();
+    excluded.hash(&mut hasher);
+    let mut buffer = [0u8; 16384];
+    for path in paths {
+        path.strip_prefix(root).unwrap_or(&path).to_string_lossy().hash(&mut hasher);
+        let mut file = std::fs::File::open(&path).map_err(|e| format!("Não foi possível ler {}: {e}", path.display()))?;
+        loop { let n = file.read(&mut buffer).map_err(|e| format!("Não foi possível ler {}: {e}", path.display()))?;
+            if n == 0 { break; } hasher.write(&buffer[..n]); }
+    }
+    Ok(format!("v1:{:016x}", hasher.finish()))
 }
 
 fn normalize_java_version(raw: &str) -> Option<String> {
@@ -495,6 +527,28 @@ mod reform_tests {
         assert_eq!(result.java_files.len(), 1);
         assert!(result.java_files[0].ends_with("src/Example.java"));
         assert_eq!(std::fs::read_to_string(root.join("generated/Example.java")).unwrap(), "class Example {}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fingerprint_detects_edits_additions_deletions_and_exclusions() {
+        let suffix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("grapho-fingerprint-test-{suffix}"));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let file = root.join("src/Example.java");
+        std::fs::write(&file, "class Example {}").unwrap();
+        let initial = project_fingerprint(&root, &[]).unwrap();
+        assert_eq!(initial, project_fingerprint(&root, &[]).unwrap());
+        std::fs::write(&file, "class Example { int x; }").unwrap();
+        let edited = project_fingerprint(&root, &[]).unwrap();
+        assert_ne!(initial, edited);
+        let extra = root.join("src/Other.java");
+        std::fs::write(&extra, "class Other {}").unwrap();
+        assert_ne!(edited, project_fingerprint(&root, &[]).unwrap());
+        std::fs::remove_file(&extra).unwrap();
+        assert_eq!(edited, project_fingerprint(&root, &[]).unwrap());
+        assert_ne!(edited, project_fingerprint(&root, &["src".into()]).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "class Example { int x; }");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

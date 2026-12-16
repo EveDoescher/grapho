@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { EnvironmentRecord, EnvironmentSnapshot, StorageStats } from "../types/grapho";
+import type { EnvironmentRecord, EnvironmentSnapshot, ProjectFreshness, StorageStats } from "../types/grapho";
 
 export const isTauriRuntime = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -16,6 +16,27 @@ export async function pickProjectFolder(): Promise<string | null> {
     title: "Selecionar diretorio raiz do projeto",
   });
   return typeof selected === "string" ? selected : null;
+}
+
+export async function pickEditorExecutable(): Promise<string | null> {
+  if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY);
+  const selected = await open({ directory: false, multiple: false, title: "Selecionar executável do editor", filters: [{ name: "Aplicativos", extensions: ["exe"] }] });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function apiCheckEditor(executable: string): Promise<void> {
+  if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY);
+  return invoke<void>("check_editor_executable", { executable });
+}
+
+export async function apiOpenInEditor(executable: string, editorKind: string, filePath: string, line: number, environmentId: number): Promise<void> {
+  if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY);
+  return invoke<void>("open_in_editor", { executable, editorKind, filePath, line, environmentId });
+}
+
+export async function apiCheckEnvironmentFreshness(envId: number, excludedDirectories: string[]): Promise<ProjectFreshness[]> {
+  if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY);
+  return invoke<ProjectFreshness[]>("check_environment_freshness", { envId, excludedDirectories });
 }
 
 export async function apiListEnvironments(): Promise<EnvironmentRecord[]> {

@@ -50,6 +50,9 @@ pub fn run() {
             commands::remove_project,
             commands::rescan_project,
             commands::read_symbol_source,
+            commands::check_editor_executable,
+            commands::open_in_editor,
+            commands::check_environment_freshness,
             commands::get_storage_stats,
             commands::vacuum_database,
         ])
