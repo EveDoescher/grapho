@@ -31,7 +31,33 @@ import { CodeViewer } from "../shared/CodeViewer";
 import { BoundaryIcon, RoleBadge } from "../icons/EnvIcons";
 import { LanguageIcon, languageLabel } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
-import type { InspectorTab, Stereotype } from "../../types/grapho";
+import type { EvidenceKind, InspectorTab, ResolutionState, Stereotype } from "../../types/grapho";
+
+function resolutionStateLabel(state?: ResolutionState, runtimeDependent?: boolean): string {
+  switch (state) {
+    case "resolved_statically":
+      return runtimeDependent ? "Resolvido estaticamente · depende de execução" : "Resolvido estaticamente";
+    case "multiple_candidates":
+      return "Múltiplos candidatos possíveis";
+    case "external":
+      return "Dependência externa (fora das fontes)";
+    case "unresolved":
+    default:
+      return "Não resolvido no escopo analisado";
+  }
+}
+
+function evidenceKindLabel(kind?: EvidenceKind): string {
+  switch (kind) {
+    case "explicit_declaration":
+      return "declaração explícita";
+    case "configuration_binding":
+      return "vinculação por configuração";
+    case "static_deduction":
+    default:
+      return "dedução estática";
+  }
+}
 
 function explainRole(stereotype: Stereotype, kind: string): string {
   switch (stereotype) {
@@ -154,6 +180,16 @@ export function InspectorDrawer({ width }: { width: number }) {
     return [...set];
   }, [sym]);
 
+  const symbolDiagnostics = useMemo(() => {
+    if (!snapshot?.diagnostics || !sym) return [];
+    return snapshot.diagnostics.filter((d) => d.filePath === sym.filePath);
+  }, [snapshot, sym]);
+
+  const symbolOccurrences = useMemo(() => {
+    if (!snapshot?.occurrences || !sym) return [];
+    return snapshot.occurrences.filter((o) => o.sourceSymbolId === sym.id);
+  }, [snapshot, sym]);
+
   return (
     <aside
       style={{ width }}
@@ -248,9 +284,34 @@ export function InspectorDrawer({ width }: { width: number }) {
           <div className="min-h-0 flex-1 overflow-y-auto">
             {inspectorTab === "contract" && (
               <div className="space-y-4 p-4">
+                {(sym.parseStatus === "partial" || symbolDiagnostics.length > 0) && (
+                  <section
+                    className="space-y-1.5 rounded-lg p-3"
+                    style={{
+                      background: "color-mix(in srgb, var(--c-amber) 12%, transparent)",
+                      border: "1px solid color-mix(in srgb, var(--c-amber) 36%, var(--line))",
+                    }}
+                  >
+                    <div className="flex items-center gap-1.5 text-[12px] font-semibold text-ink">
+                      <AlertTriangle size={14} style={{ color: "var(--c-amber)" }} />
+                      <span>Análise parcial ou avisos no arquivo</span>
+                    </div>
+                    {symbolDiagnostics.length > 0 ? (
+                      symbolDiagnostics.map((diag, idx) => (
+                        <p key={idx} className="m-0 font-mono text-[11px] leading-relaxed text-ink-2">
+                          L{diag.line} [{diag.code}]: {diag.message}
+                        </p>
+                      ))
+                    ) : (
+                      <p className="m-0 text-[11px] leading-relaxed text-ink-2">
+                        Este arquivo apresentou recuperação sintática parcial; estruturas válidas foram preservadas.
+                      </p>
+                    )}
+                  </section>
+                )}
                 <section className="space-y-1.5">
                   <h3 className="m-0 text-[13px] font-semibold text-ink">O que é</h3>
-                  <p className="m-0 text-[12px] leading-relaxed text-ink-2"><strong className="text-ink">{sym.name}</strong> é {sym.kind === "Interface" ? "uma interface" : sym.kind === "Enum" ? "uma enumeração" : "uma estrutura de código"} do projeto {sym.projectName}. {explainRole(sym.stereotype, sym.kind)}</p>
+                  <p className="m-0 text-[12px] leading-relaxed text-ink-2"><strong className="text-ink">{sym.name}</strong> é {sym.kind === "Interface" ? "uma interface" : sym.kind === "Enum" ? "uma enumeração" : sym.kind === "Program" ? "um programa COBOL" : sym.kind === "Copybook" ? "um copybook COBOL" : sym.kind === "WebPage" ? "uma página web com chamadas HTTP" : "uma estrutura de código"} do projeto {sym.projectName}. {explainRole(sym.stereotype, sym.kind)}</p>
                   <p className="m-0 text-[11px] leading-relaxed text-ink-3">A classificação usa padrões do código; a responsabilidade de negócio não foi confirmada.</p>
                 </section>
                 <section className="space-y-1.5 border-t border-line pt-3">
@@ -265,6 +326,20 @@ export function InspectorDrawer({ width }: { width: number }) {
                   <p className="m-0 text-[12px] leading-relaxed text-ink-2">{callers.length} {callers.length === 1 ? "elemento relacionado que aponta para este" : "elementos relacionados que apontam para este"} e {dependencies.length} {dependencies.length === 1 ? "relação de saída identificada" : "relações de saída identificadas"}. {relatedEndpoints.length ? `${relatedEndpoints.length} ${relatedEndpoints.length === 1 ? "entrada tem" : "entradas têm"} um caminho estático até esta classe.` : "Nenhum caminho a partir de uma entrada foi identificado para esta classe."}</p>
                   {dependencies.length > 0 && <p className="m-0 text-[12px] leading-relaxed text-ink-2">Referências de saída incluem {dependencies.slice(0, 3).map((relation, index) => <span key={`${relation.symbol.id}-${relation.edgeKind}`}>{index > 0 ? ", " : ""}<button type="button" className="cursor-pointer text-accent underline underline-offset-2" onClick={() => selectSymbol(relation.symbol.id, null)}>{relation.symbol.name}</button> ({relation.edgeKind === "CALLS" ? "chamada possível" : relation.edgeKind === "DEPENDS_ON" ? "dependência" : relation.edgeKind === "IMPLEMENTS" ? "implementação" : relation.edgeKind === "EXTENDS" ? "herança" : "relação identificada"})</span>)}.</p>}
                   <p className="m-0 text-[11px] leading-relaxed text-ink-3">As relações vêm da análise estática; destinos e caminhos não comprovam execução.</p>
+                  {proj?.coverage && (proj.coverage.discoveredFiles > 0 || proj.coverage.resolvedCalls > 0) && (
+                    <div className="mt-2 rounded-md bg-field px-2.5 py-2 font-mono text-[10.5px] leading-relaxed text-ink-2">
+                      <div>
+                        Cobertura do projeto: {proj.coverage.analyzedComplete} completos
+                        {proj.coverage.analyzedPartial > 0 ? ` · ${proj.coverage.analyzedPartial} parciais` : ""}
+                        {proj.coverage.failedFiles > 0 ? ` · ${proj.coverage.failedFiles} falhas` : ""}
+                        {proj.coverage.encodingFallbacks > 0 ? ` · ${proj.coverage.encodingFallbacks} legado/CP1252` : ""}
+                        {proj.coverage.missingCopybooks > 0 ? ` · ${proj.coverage.missingCopybooks} copybooks ausentes` : ""}
+                      </div>
+                      <div>
+                        Chamadas: {proj.coverage.resolvedCalls} estáticas · {proj.coverage.ambiguousCalls} múltiplos candidatos · {proj.coverage.externalCalls} externas · {proj.coverage.unresolvedCalls} não resolvidas
+                      </div>
+                    </div>
+                  )}
                 </section>
                 <section className="space-y-2 border-t border-line pt-3">
                   <h3 className="m-0 text-[13px] font-semibold text-ink">Onde conferir</h3>
@@ -303,13 +378,31 @@ export function InspectorDrawer({ width }: { width: number }) {
                   <details open><summary className="cursor-pointer text-[12px] font-semibold text-ink">Chamadas no código ({activeMethod.calls.length})</summary>
                     {activeMethod.calls.length === 0 && <p className="text-[11px] text-ink-2">Nenhuma chamada extraída neste método.</p>}
                     {activeMethod.calls.map((call, i) => {
+                      const occ = symbolOccurrences.find(o =>
+                        (o.sourceCallableId === activeMethod.id || o.sourceMethod === activeMethod.name)
+                        && o.line === call.line
+                        && (o.targetName === call.methodName || call.argLiterals.includes(o.targetName))
+                      );
                       const target = snapshot && symbolIndex ? resolveCallTarget(snapshot, symbolIndex, sym, activeMethod, call) : null;
                       const candidates = snapshot && symbolIndex && !target ? possibleDispatchTargets(snapshot, symbolIndex, sym, activeMethod, call) : [];
+                      const primaryEv = occ?.evidences?.[0] ?? target?.evidences?.[0];
+                      const runtimeDep = primaryEv?.runtimeDependent ?? target?.runtimeDependent ?? (candidates.length > 0);
+                      const stateText = occ
+                        ? resolutionStateLabel(occ.resolutionState, runtimeDep)
+                        : target
+                        ? "Resolvido estaticamente"
+                        : "Destino não confirmado";
                       return <div key={i} className="border-b border-line py-2 text-[11px]">
                         <div className="break-all font-mono text-ink">{call.qualifier ? call.qualifier + "." : ""}{call.methodName}()</div>
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-ink-2"><span>L{call.line} · {target ? "Destino estático" : "Destino não confirmado"}</span>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-ink-2"><span>L{call.line} · {stateText}</span>
                         {target && <button className="btn !h-6" onClick={() => focusSymbolInTab(target.targetId, "flow", target.targetMethod)}>Aprofundar</button>}</div>
-                        {candidates.length > 0 && <div className="mt-2 space-y-1"><div className="text-ink-2">Implementações possíveis · despacho em execução não verificado</div>{candidates.map(candidate => <button key={candidate.id} className="row block w-full break-all border border-line px-2 py-1 text-left font-mono text-ink" onClick={() => focusSymbolInTab(candidate.id, "flow", call.methodName)}>{candidate.name} · {candidate.projectName}</button>)}</div>}
+                        {primaryEv && (
+                          <div className="mt-1 break-words font-mono text-[10.5px] text-ink-3">
+                            Evidência: {evidenceKindLabel(primaryEv.kind)} ({primaryEv.rule}) · {primaryEv.detail}
+                            {primaryEv.limitation ? ` — Limite: ${primaryEv.limitation}` : ""}
+                          </div>
+                        )}
+                        {candidates.length > 0 && <div className="mt-2 space-y-1"><div className="text-ink-2">Candidatos possíveis · despacho em execução não verificado</div>{candidates.map(candidate => <button key={candidate.id} className="row block w-full break-all border border-line px-2 py-1 text-left font-mono text-ink" onClick={() => focusSymbolInTab(candidate.id, "flow", call.methodName)}>{candidate.name} · {candidate.projectName}</button>)}</div>}
                         {!!call.arguments?.length && <div className="mt-1 break-all font-mono text-ink-2">Argumentos no código: {call.arguments.join(", ")}</div>}
                         {call.condition && <div className="mt-1 break-all font-mono text-ink-2">Condição: {call.condition}</div>}
                         {call.argLiterals.length > 0 && <div className="mt-1 break-all font-mono text-ink-2">Literais: {call.argLiterals.join(", ")}</div>}

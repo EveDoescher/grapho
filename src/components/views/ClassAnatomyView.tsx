@@ -552,6 +552,7 @@ function ClassDiagramCanvasInner({
       { sourceId: string; targetId: string; edgeKind: string; count: number; labels: string[] }
     >();
     for (const e of allowedEdges) {
+      if (e.sourceId === e.targetId) continue;
       if (!visibleIds.has(e.sourceId) || !visibleIds.has(e.targetId)) continue;
       const key = `${e.sourceId}->${e.targetId}::${e.edgeKind}`;
       const lbl =

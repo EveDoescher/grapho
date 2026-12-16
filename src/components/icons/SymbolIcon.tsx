@@ -4,6 +4,11 @@ const SYMBOLS: Record<string, { letter: string; color: string }> = {
   Class: { letter: "C", color: "sky" },
   Interface: { letter: "I", color: "jade" },
   Enum: { letter: "E", color: "violet" },
+  Record: { letter: "R", color: "teal" },
+  Annotation: { letter: "@", color: "amber" },
+  Program: { letter: "P", color: "orange" },
+  Copybook: { letter: "B", color: "amber" },
+  WebPage: { letter: "W", color: "jade" },
   Method: { letter: "m", color: "amber" },
   Field: { letter: "f", color: "orchid" },
 };

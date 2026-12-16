@@ -1,3 +1,8 @@
+use crate::gir::{
+    AnalysisDiagnostic, ConfigBeanBinding, EvidenceItem, EvidenceKind, FileInventoryEntry,
+    OperationalCoverage, RelationOccurrence, ResolutionState, COBOL_ADAPTER_VERSION,
+    ENGINE_VERSION, GIR_SCHEMA_VERSION, JAVA_GRAMMAR_VERSION,
+};
 use crate::models::{
     EdgeRecord, EnvironmentRecord, MavenDependency, ProjectRecord, StorageStats, SymbolRecord,
 };
@@ -38,6 +43,11 @@ pub fn initialize_database(db_path: &Path) -> SqlResult<()> {
 
     conn.execute_batch(
         "
+        CREATE TABLE IF NOT EXISTS schema_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS environments (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL UNIQUE,
@@ -62,11 +72,16 @@ pub fn initialize_database(db_path: &Path) -> SqlResult<()> {
             java_files_count INTEGER NOT NULL DEFAULT 0,
             xml_files_count INTEGER NOT NULL DEFAULT 0,
             wsdl_files_count INTEGER NOT NULL DEFAULT 0,
+            cobol_files_count INTEGER NOT NULL DEFAULT 0,
+            web_files_count INTEGER NOT NULL DEFAULT 0,
+            modules_json TEXT NOT NULL DEFAULT '[]',
+            coverage_json TEXT NOT NULL DEFAULT '{}',
             classes_count INTEGER NOT NULL DEFAULT 0,
             methods_count INTEGER NOT NULL DEFAULT 0,
             entrypoints_count INTEGER NOT NULL DEFAULT 0,
             last_indexed_ms INTEGER NOT NULL DEFAULT 0,
             scan_duration_ms INTEGER NOT NULL DEFAULT 0,
+            input_fingerprint TEXT,
             UNIQUE(environment_id, root_path),
             FOREIGN KEY(environment_id) REFERENCES environments(id) ON DELETE CASCADE
         );
@@ -75,16 +90,25 @@ pub fn initialize_database(db_path: &Path) -> SqlResult<()> {
             id TEXT PRIMARY KEY,
             environment_id INTEGER NOT NULL,
             project_id INTEGER NOT NULL,
+            language TEXT NOT NULL DEFAULT 'java',
+            module_name TEXT,
+            qualified_name TEXT NOT NULL DEFAULT '',
+            enclosing_symbol_id TEXT,
             package_name TEXT NOT NULL,
             name TEXT NOT NULL,
             kind TEXT NOT NULL,
             stereotype TEXT NOT NULL,
+            modifiers_json TEXT NOT NULL DEFAULT '[]',
+            annotations_json TEXT NOT NULL DEFAULT '[]',
             superclass TEXT,
             implements_json TEXT NOT NULL DEFAULT '[]',
             imports_json TEXT NOT NULL DEFAULT '[]',
             file_path TEXT NOT NULL,
             start_line INTEGER NOT NULL,
             end_line INTEGER NOT NULL,
+            start_column INTEGER NOT NULL DEFAULT 0,
+            end_column INTEGER NOT NULL DEFAULT 0,
+            parse_status TEXT NOT NULL DEFAULT 'complete',
             fields_json TEXT NOT NULL DEFAULT '[]',
             methods_json TEXT NOT NULL DEFAULT '[]',
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -97,33 +121,149 @@ pub fn initialize_database(db_path: &Path) -> SqlResult<()> {
             target_id TEXT NOT NULL,
             source_method TEXT,
             target_method TEXT,
+            source_callable_id TEXT,
+            target_callable_id TEXT,
             edge_kind TEXT NOT NULL,
             label TEXT,
+            resolution_state TEXT NOT NULL DEFAULT 'resolved_statically',
+            evidence_kind TEXT NOT NULL DEFAULT 'static_deduction',
+            evidences_json TEXT NOT NULL DEFAULT '[]',
+            occurrence_count INTEGER NOT NULL DEFAULT 1,
+            runtime_dependent INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY(environment_id) REFERENCES environments(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS relation_occurrences (
+            id TEXT PRIMARY KEY,
+            environment_id INTEGER NOT NULL,
+            project_id INTEGER NOT NULL,
+            source_symbol_id TEXT NOT NULL,
+            relation_kind TEXT NOT NULL,
+            resolution_state TEXT NOT NULL,
+            occurrence_json TEXT NOT NULL,
+            FOREIGN KEY(environment_id) REFERENCES environments(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS project_diagnostics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            environment_id INTEGER NOT NULL,
+            project_id INTEGER NOT NULL,
+            severity TEXT NOT NULL,
+            code TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            line INTEGER NOT NULL,
+            column_num INTEGER NOT NULL DEFAULT 0,
+            message TEXT NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS file_inventory (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            file_path TEXT NOT NULL,
+            relative_path TEXT NOT NULL,
+            language TEXT NOT NULL,
+            status TEXT NOT NULL,
+            encoding TEXT NOT NULL DEFAULT 'utf-8',
+            reason TEXT,
+            lines_count INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS config_beans (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            environment_id INTEGER NOT NULL,
+            project_id INTEGER NOT NULL,
+            bean_id TEXT NOT NULL,
+            class_name TEXT NOT NULL,
+            bean_json TEXT NOT NULL,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
 
         CREATE INDEX IF NOT EXISTS idx_projects_env ON projects(environment_id);
         CREATE INDEX IF NOT EXISTS idx_symbols_env ON symbols(environment_id);
         CREATE INDEX IF NOT EXISTS idx_symbols_proj ON symbols(project_id);
         CREATE INDEX IF NOT EXISTS idx_edges_env ON edges(environment_id);
+        CREATE INDEX IF NOT EXISTS idx_occ_env ON relation_occurrences(environment_id);
+        CREATE INDEX IF NOT EXISTS idx_diag_env ON project_diagnostics(environment_id);
+        CREATE INDEX IF NOT EXISTS idx_diag_proj ON project_diagnostics(project_id);
+        CREATE INDEX IF NOT EXISTS idx_inv_proj ON file_inventory(project_id);
+        CREATE INDEX IF NOT EXISTS idx_beans_env ON config_beans(environment_id);
         ",
     )?;
 
-    // Non-destructive column upgrades for existing workspaces
+    // Non-destructive schema migration for v1 -> v2 workspaces (preserves all environments & projects)
     ensure_column(&conn, "environments", "color", "TEXT NOT NULL DEFAULT 'violet'");
     ensure_column(&conn, "environments", "icon", "TEXT NOT NULL DEFAULT 'layers'");
+
     ensure_column(&conn, "projects", "primary_language", "TEXT NOT NULL DEFAULT 'java'");
     ensure_column(&conn, "projects", "language_version", "TEXT");
     ensure_column(&conn, "projects", "build_system", "TEXT");
     ensure_column(&conn, "projects", "technologies_json", "TEXT NOT NULL DEFAULT '[]'");
     ensure_column(&conn, "projects", "input_fingerprint", "TEXT");
+    ensure_column(&conn, "projects", "cobol_files_count", "INTEGER NOT NULL DEFAULT 0");
+    ensure_column(&conn, "projects", "web_files_count", "INTEGER NOT NULL DEFAULT 0");
+    ensure_column(&conn, "projects", "modules_json", "TEXT NOT NULL DEFAULT '[]'");
+    ensure_column(&conn, "projects", "coverage_json", "TEXT NOT NULL DEFAULT '{}'");
+
+    ensure_column(&conn, "symbols", "language", "TEXT NOT NULL DEFAULT 'java'");
+    ensure_column(&conn, "symbols", "module_name", "TEXT");
+    ensure_column(&conn, "symbols", "qualified_name", "TEXT NOT NULL DEFAULT ''");
+    ensure_column(&conn, "symbols", "enclosing_symbol_id", "TEXT");
+    ensure_column(&conn, "symbols", "modifiers_json", "TEXT NOT NULL DEFAULT '[]'");
+    ensure_column(&conn, "symbols", "annotations_json", "TEXT NOT NULL DEFAULT '[]'");
+    ensure_column(&conn, "symbols", "start_column", "INTEGER NOT NULL DEFAULT 0");
+    ensure_column(&conn, "symbols", "end_column", "INTEGER NOT NULL DEFAULT 0");
+    ensure_column(&conn, "symbols", "parse_status", "TEXT NOT NULL DEFAULT 'complete'");
+
+    ensure_column(&conn, "edges", "source_callable_id", "TEXT");
+    ensure_column(&conn, "edges", "target_callable_id", "TEXT");
+    ensure_column(&conn, "edges", "resolution_state", "TEXT NOT NULL DEFAULT 'resolved_statically'");
+    ensure_column(&conn, "edges", "evidence_kind", "TEXT NOT NULL DEFAULT 'static_deduction'");
+    ensure_column(&conn, "edges", "evidences_json", "TEXT NOT NULL DEFAULT '[]'");
+    ensure_column(&conn, "edges", "occurrence_count", "INTEGER NOT NULL DEFAULT 1");
+    ensure_column(&conn, "edges", "runtime_dependent", "INTEGER NOT NULL DEFAULT 0");
+
+    // Record versioned metadata so schema/grammar upgrades invalidate stale fingerprints cleanly
+    let prev_schema: Option<String> = conn
+        .query_row(
+            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    let current_schema = GIR_SCHEMA_VERSION.to_string();
+    if prev_schema.as_deref() != Some(current_schema.as_str()) {
+        // Mark existing project fingerprints as needing fresh v2 re-analysis on next freshness check
+        let _ = conn.execute("UPDATE projects SET input_fingerprint = NULL", []);
+    }
+
+    for (k, v) in [
+        ("schema_version", current_schema.as_str()),
+        ("engine_version", ENGINE_VERSION),
+        ("java_grammar_version", JAVA_GRAMMAR_VERSION),
+        ("cobol_adapter_version", COBOL_ADAPTER_VERSION),
+    ] {
+        conn.execute(
+            "INSERT INTO schema_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![k, v],
+        )?;
+    }
 
     Ok(())
 }
 
+pub fn read_schema_meta(db_path: &Path) -> SqlResult<Vec<(String, String)>> {
+    let conn = open_connection(db_path)?;
+    let mut stmt = conn.prepare("SELECT key, value FROM schema_meta ORDER BY key ASC")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
 fn collect_env_languages(conn: &Connection, env_id: i64) -> Vec<String> {
     let Ok(mut stmt) = conn.prepare(
-        "SELECT DISTINCT primary_language, wsdl_files_count, xml_files_count
+        "SELECT DISTINCT primary_language, wsdl_files_count, xml_files_count, cobol_files_count
          FROM projects WHERE environment_id = ?1",
     ) else {
         return Vec::new();
@@ -135,11 +275,15 @@ fn collect_env_languages(conn: &Connection, env_id: i64) -> Vec<String> {
             r.get::<_, String>(0)?,
             r.get::<_, i64>(1)?,
             r.get::<_, i64>(2)?,
+            r.get::<_, i64>(3).unwrap_or(0),
         ))
     }) {
         for row in rows.flatten() {
             if !langs.contains(&row.0) {
                 langs.push(row.0);
+            }
+            if row.3 > 0 && !langs.contains(&"cobol".to_string()) {
+                langs.push("cobol".to_string());
             }
             if row.1 > 0 && !langs.contains(&"wsdl".to_string()) {
                 langs.push("wsdl".to_string());
@@ -248,26 +392,55 @@ pub fn get_environment(db_path: &Path, env_id: i64) -> SqlResult<EnvironmentReco
     Ok(rec)
 }
 
+pub struct ProjectArtifactsPayload<'a> {
+    pub inventory: &'a [FileInventoryEntry],
+    pub diagnostics: &'a [AnalysisDiagnostic],
+    pub config_beans: &'a [ConfigBeanBinding],
+}
+
 pub fn upsert_project_and_symbols(
     db_path: &Path,
     project: &ProjectRecord,
     raw_symbols: &[SymbolRecord],
     input_fingerprint: Option<&str>,
 ) -> SqlResult<ProjectRecord> {
+    upsert_project_symbols_and_artifacts(
+        db_path,
+        project,
+        raw_symbols,
+        input_fingerprint,
+        ProjectArtifactsPayload {
+            inventory: &[],
+            diagnostics: &[],
+            config_beans: &[],
+        },
+    )
+}
+
+pub fn upsert_project_symbols_and_artifacts(
+    db_path: &Path,
+    project: &ProjectRecord,
+    raw_symbols: &[SymbolRecord],
+    input_fingerprint: Option<&str>,
+    artifacts: ProjectArtifactsPayload<'_>,
+) -> SqlResult<ProjectRecord> {
     let mut conn = open_connection(db_path)?;
     let tx = conn.transaction()?;
 
     let deps_json = serde_json::to_string(&project.dependencies).unwrap_or_else(|_| "[]".into());
     let tech_json = serde_json::to_string(&project.technologies).unwrap_or_else(|_| "[]".into());
+    let modules_json = serde_json::to_string(&project.modules).unwrap_or_else(|_| "[]".into());
+    let coverage_json = serde_json::to_string(&project.coverage).unwrap_or_else(|_| "{}".into());
 
     tx.execute(
         "INSERT INTO projects (
             environment_id, name, root_path, primary_language, language_version, build_system,
             technologies_json, group_id, artifact_id, dependencies_json,
             java_files_count, xml_files_count, wsdl_files_count,
+            cobol_files_count, web_files_count, modules_json, coverage_json,
             classes_count, methods_count, entrypoints_count,
             last_indexed_ms, scan_duration_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
         ON CONFLICT(environment_id, root_path) DO UPDATE SET
             name = excluded.name,
             primary_language = excluded.primary_language,
@@ -280,6 +453,10 @@ pub fn upsert_project_and_symbols(
             java_files_count = excluded.java_files_count,
             xml_files_count = excluded.xml_files_count,
             wsdl_files_count = excluded.wsdl_files_count,
+            cobol_files_count = excluded.cobol_files_count,
+            web_files_count = excluded.web_files_count,
+            modules_json = excluded.modules_json,
+            coverage_json = excluded.coverage_json,
             classes_count = excluded.classes_count,
             methods_count = excluded.methods_count,
             entrypoints_count = excluded.entrypoints_count,
@@ -299,6 +476,10 @@ pub fn upsert_project_and_symbols(
             project.java_files_count as i64,
             project.xml_files_count as i64,
             project.wsdl_files_count as i64,
+            project.cobol_files_count as i64,
+            project.web_files_count as i64,
+            modules_json,
+            coverage_json,
             project.classes_count as i64,
             project.methods_count as i64,
             project.entrypoints_count as i64,
@@ -313,7 +494,10 @@ pub fn upsert_project_and_symbols(
         |row| row.get(0),
     )?;
 
-    tx.execute("UPDATE projects SET input_fingerprint = ?1 WHERE id = ?2", params![input_fingerprint, project_id])?;
+    tx.execute(
+        "UPDATE projects SET input_fingerprint = ?1 WHERE id = ?2",
+        params![input_fingerprint, project_id],
+    )?;
 
     tx.execute(
         "UPDATE environments SET updated_at_ms = ?1 WHERE id = ?2",
@@ -321,44 +505,140 @@ pub fn upsert_project_and_symbols(
     )?;
 
     tx.execute("DELETE FROM symbols WHERE project_id = ?1", params![project_id])?;
+    tx.execute("DELETE FROM project_diagnostics WHERE project_id = ?1", params![project_id])?;
+    tx.execute("DELETE FROM file_inventory WHERE project_id = ?1", params![project_id])?;
+    tx.execute("DELETE FROM config_beans WHERE project_id = ?1", params![project_id])?;
 
     {
         let mut sym_stmt = tx.prepare(
             "INSERT INTO symbols (
-                id, environment_id, project_id, package_name, name, kind, stereotype,
+                id, environment_id, project_id, language, module_name, qualified_name, enclosing_symbol_id,
+                package_name, name, kind, stereotype, modifiers_json, annotations_json,
                 superclass, implements_json, imports_json, file_path, start_line, end_line,
-                fields_json, methods_json
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                start_column, end_column, parse_status, fields_json, methods_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
         )?;
 
+        let scope_prefix = format!("p{project_id}::");
         for sym in raw_symbols {
-            let scoped_id = format!("p{project_id}::{}", sym.id);
+            let scoped_id = if sym.id.starts_with(&scope_prefix) {
+                sym.id.clone()
+            } else {
+                format!("{scope_prefix}{}", sym.id)
+            };
+            let scoped_enclosing = sym.enclosing_symbol_id.as_ref().map(|enc| {
+                if enc.starts_with(&scope_prefix) {
+                    enc.clone()
+                } else {
+                    format!("{scope_prefix}{enc}")
+                }
+            });
             let mut scoped_methods = sym.methods.clone();
             for m in &mut scoped_methods {
-                m.id = format!("p{project_id}::{}", m.id);
+                if !m.id.starts_with(&scope_prefix) {
+                    m.id = format!("{scope_prefix}{}", m.id);
+                }
             }
 
+            let modifiers_json = serde_json::to_string(&sym.modifiers).unwrap_or_else(|_| "[]".into());
+            let annotations_json = serde_json::to_string(&sym.annotations).unwrap_or_else(|_| "[]".into());
             let implements_json = serde_json::to_string(&sym.implements).unwrap_or_else(|_| "[]".into());
             let imports_json = serde_json::to_string(&sym.imports).unwrap_or_else(|_| "[]".into());
             let fields_json = serde_json::to_string(&sym.fields).unwrap_or_else(|_| "[]".into());
             let methods_json = serde_json::to_string(&scoped_methods).unwrap_or_else(|_| "[]".into());
+            let qname = if sym.qualified_name.is_empty() {
+                if sym.package_name.is_empty() {
+                    sym.name.clone()
+                } else {
+                    format!("{}.{}", sym.package_name, sym.name)
+                }
+            } else {
+                sym.qualified_name.clone()
+            };
 
             sym_stmt.execute(params![
                 scoped_id,
                 project.environment_id,
                 project_id,
+                sym.language,
+                sym.module_name,
+                qname,
+                scoped_enclosing,
                 sym.package_name,
                 sym.name,
                 sym.kind,
                 sym.stereotype,
+                modifiers_json,
+                annotations_json,
                 sym.superclass,
                 implements_json,
                 imports_json,
                 sym.file_path,
                 sym.start_line as i64,
                 sym.end_line as i64,
+                sym.start_column as i64,
+                sym.end_column as i64,
+                sym.parse_status,
                 fields_json,
                 methods_json,
+            ])?;
+        }
+    }
+
+    if !artifacts.diagnostics.is_empty() {
+        let mut diag_stmt = tx.prepare(
+            "INSERT INTO project_diagnostics (
+                environment_id, project_id, severity, code, file_path, line, column_num, message
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )?;
+        for d in artifacts.diagnostics {
+            diag_stmt.execute(params![
+                project.environment_id,
+                project_id,
+                d.severity,
+                d.code,
+                d.file_path,
+                d.line as i64,
+                d.column as i64,
+                d.message,
+            ])?;
+        }
+    }
+
+    if !artifacts.inventory.is_empty() {
+        let mut inv_stmt = tx.prepare(
+            "INSERT INTO file_inventory (
+                project_id, file_path, relative_path, language, status, encoding, reason, lines_count
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )?;
+        for item in artifacts.inventory {
+            inv_stmt.execute(params![
+                project_id,
+                item.file_path,
+                item.relative_path,
+                item.language,
+                item.status,
+                item.encoding,
+                item.reason,
+                item.lines_count as i64,
+            ])?;
+        }
+    }
+
+    if !artifacts.config_beans.is_empty() {
+        let mut bean_stmt = tx.prepare(
+            "INSERT INTO config_beans (
+                environment_id, project_id, bean_id, class_name, bean_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for bean in artifacts.config_beans {
+            let bean_json = serde_json::to_string(bean).unwrap_or_else(|_| "{}".into());
+            bean_stmt.execute(params![
+                project.environment_id,
+                project_id,
+                bean.id,
+                bean.class_name,
+                bean_json,
             ])?;
         }
     }
@@ -370,9 +650,27 @@ pub fn upsert_project_and_symbols(
     Ok(saved)
 }
 
+pub fn update_project_coverage(
+    db_path: &Path,
+    project_id: i64,
+    coverage: &OperationalCoverage,
+) -> SqlResult<()> {
+    let conn = open_connection(db_path)?;
+    let json = serde_json::to_string(coverage).unwrap_or_else(|_| "{}".into());
+    conn.execute(
+        "UPDATE projects SET coverage_json = ?1 WHERE id = ?2",
+        params![json, project_id],
+    )?;
+    Ok(())
+}
+
 pub fn project_fingerprint(db_path: &Path, project_id: i64) -> SqlResult<Option<String>> {
     let conn = open_connection(db_path)?;
-    conn.query_row("SELECT input_fingerprint FROM projects WHERE id = ?1", params![project_id], |row| row.get(0))
+    conn.query_row(
+        "SELECT input_fingerprint FROM projects WHERE id = ?1",
+        params![project_id],
+        |row| row.get(0),
+    )
 }
 
 pub fn replace_environment_edges(
@@ -380,26 +678,85 @@ pub fn replace_environment_edges(
     env_id: i64,
     edges: &[EdgeRecord],
 ) -> SqlResult<()> {
+    replace_environment_edges_and_occurrences(db_path, env_id, edges, &[])
+}
+
+pub fn replace_environment_edges_and_occurrences(
+    db_path: &Path,
+    env_id: i64,
+    edges: &[EdgeRecord],
+    occurrences: &[RelationOccurrence],
+) -> SqlResult<()> {
     let mut conn = open_connection(db_path)?;
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM edges WHERE environment_id = ?1", params![env_id])?;
+    tx.execute(
+        "DELETE FROM relation_occurrences WHERE environment_id = ?1",
+        params![env_id],
+    )?;
     {
         let mut stmt = tx.prepare(
-            "INSERT INTO edges (environment_id, source_id, target_id, source_method, target_method, edge_kind, label)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO edges (
+                environment_id, source_id, target_id, source_method, target_method,
+                source_callable_id, target_callable_id, edge_kind, label,
+                resolution_state, evidence_kind, evidences_json, occurrence_count, runtime_dependent
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )?;
         for e in edges {
+            let res_str = serde_json::to_string(&e.resolution_state)
+                .unwrap_or_else(|_| "\"resolved_statically\"".into())
+                .trim_matches('"')
+                .to_string();
+            let ev_kind_str = serde_json::to_string(&e.evidence_kind)
+                .unwrap_or_else(|_| "\"static_deduction\"".into())
+                .trim_matches('"')
+                .to_string();
+            let evidences_json =
+                serde_json::to_string(&e.evidences).unwrap_or_else(|_| "[]".into());
+
             stmt.execute(params![
                 env_id,
                 e.source_id,
                 e.target_id,
                 e.source_method,
                 e.target_method,
+                e.source_callable_id,
+                e.target_callable_id,
                 e.edge_kind,
                 e.label,
+                res_str,
+                ev_kind_str,
+                evidences_json,
+                e.occurrence_count as i64,
+                i64::from(e.runtime_dependent),
             ])?;
         }
     }
+
+    if !occurrences.is_empty() {
+        let mut occ_stmt = tx.prepare(
+            "INSERT OR REPLACE INTO relation_occurrences (
+                id, environment_id, project_id, source_symbol_id, relation_kind, resolution_state, occurrence_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        for occ in occurrences {
+            let res_str = serde_json::to_string(&occ.resolution_state)
+                .unwrap_or_else(|_| "\"unresolved\"".into())
+                .trim_matches('"')
+                .to_string();
+            let json = serde_json::to_string(occ).unwrap_or_else(|_| "{}".into());
+            occ_stmt.execute(params![
+                occ.id,
+                env_id,
+                occ.project_id,
+                occ.source_symbol_id,
+                occ.relation_kind,
+                res_str,
+                json,
+            ])?;
+        }
+    }
+
     tx.commit()
 }
 
@@ -409,6 +766,7 @@ pub fn list_projects_for_env(db_path: &Path, env_id: i64) -> SqlResult<Vec<Proje
         "SELECT id, environment_id, name, root_path, primary_language, language_version, build_system,
                 technologies_json, group_id, artifact_id, dependencies_json,
                 java_files_count, xml_files_count, wsdl_files_count,
+                cobol_files_count, web_files_count, modules_json, coverage_json,
                 classes_count, methods_count, entrypoints_count,
                 last_indexed_ms, scan_duration_ms
          FROM projects
@@ -419,9 +777,16 @@ pub fn list_projects_for_env(db_path: &Path, env_id: i64) -> SqlResult<Vec<Proje
     let rows = stmt.query_map(params![env_id], |row| {
         let tech_str: String = row.get(7)?;
         let deps_str: String = row.get(10)?;
+        let modules_str: String = row.get(16).unwrap_or_else(|_| "[]".into());
+        let coverage_str: String = row.get(17).unwrap_or_else(|_| "{}".into());
+
         let technologies: Vec<String> = serde_json::from_str(&tech_str).unwrap_or_default();
         let dependencies: Vec<MavenDependency> =
             serde_json::from_str(&deps_str).unwrap_or_default();
+        let modules: Vec<String> = serde_json::from_str(&modules_str).unwrap_or_default();
+        let coverage: OperationalCoverage =
+            serde_json::from_str(&coverage_str).unwrap_or_default();
+
         Ok(ProjectRecord {
             id: row.get(0)?,
             environment_id: row.get(1)?,
@@ -437,11 +802,15 @@ pub fn list_projects_for_env(db_path: &Path, env_id: i64) -> SqlResult<Vec<Proje
             java_files_count: row.get::<_, i64>(11)? as usize,
             xml_files_count: row.get::<_, i64>(12)? as usize,
             wsdl_files_count: row.get::<_, i64>(13)? as usize,
-            classes_count: row.get::<_, i64>(14)? as usize,
-            methods_count: row.get::<_, i64>(15)? as usize,
-            entrypoints_count: row.get::<_, i64>(16)? as usize,
-            last_indexed_ms: row.get::<_, i64>(17)? as u64,
-            scan_duration_ms: row.get::<_, i64>(18)? as u64,
+            cobol_files_count: row.get::<_, i64>(14).unwrap_or(0) as usize,
+            web_files_count: row.get::<_, i64>(15).unwrap_or(0) as usize,
+            modules,
+            coverage,
+            classes_count: row.get::<_, i64>(18)? as usize,
+            methods_count: row.get::<_, i64>(19)? as usize,
+            entrypoints_count: row.get::<_, i64>(20)? as usize,
+            last_indexed_ms: row.get::<_, i64>(21)? as u64,
+            scan_duration_ms: row.get::<_, i64>(22)? as u64,
         })
     })?;
 
@@ -458,15 +827,21 @@ pub fn delete_project(db_path: &Path, project_id: i64) -> SqlResult<Option<i64>>
         )
         .ok();
     conn.execute("DELETE FROM projects WHERE id = ?1", params![project_id])?;
+    conn.execute(
+        "DELETE FROM relation_occurrences WHERE project_id = ?1",
+        params![project_id],
+    )?;
     Ok(env_id)
 }
 
 pub fn query_symbols_for_env(db_path: &Path, env_id: i64) -> SqlResult<Vec<SymbolRecord>> {
     let conn = open_connection(db_path)?;
     let mut stmt = conn.prepare(
-        "SELECT s.id, s.project_id, p.name, s.package_name, s.name, s.kind, s.stereotype,
+        "SELECT s.id, s.project_id, p.name, s.language, s.module_name, s.qualified_name, s.enclosing_symbol_id,
+                s.package_name, s.name, s.kind, s.stereotype, s.modifiers_json, s.annotations_json,
                 s.superclass, s.implements_json, s.imports_json, s.file_path,
-                s.start_line, s.end_line, s.fields_json, s.methods_json
+                s.start_line, s.end_line, s.start_column, s.end_column, s.parse_status,
+                s.fields_json, s.methods_json
          FROM symbols s
          JOIN projects p ON p.id = s.project_id
          WHERE s.environment_id = ?1
@@ -474,25 +849,38 @@ pub fn query_symbols_for_env(db_path: &Path, env_id: i64) -> SqlResult<Vec<Symbo
     )?;
 
     let rows = stmt.query_map(params![env_id], |row| {
-        let implements_str: String = row.get(8)?;
-        let imports_str: String = row.get(9)?;
-        let fields_str: String = row.get(13)?;
-        let methods_str: String = row.get(14)?;
+        let modifiers_str: String = row.get(11).unwrap_or_else(|_| "[]".into());
+        let annotations_str: String = row.get(12).unwrap_or_else(|_| "[]".into());
+        let implements_str: String = row.get(14)?;
+        let imports_str: String = row.get(15)?;
+        let fields_str: String = row.get(22)?;
+        let methods_str: String = row.get(23)?;
 
         Ok(SymbolRecord {
             id: row.get(0)?,
             project_id: row.get(1)?,
             project_name: row.get(2)?,
-            package_name: row.get(3)?,
-            name: row.get(4)?,
-            kind: row.get(5)?,
-            stereotype: row.get(6)?,
-            superclass: row.get(7)?,
+            language: row.get::<_, String>(3).unwrap_or_else(|_| "java".into()),
+            module_name: row.get(4).unwrap_or(None),
+            qualified_name: row.get::<_, String>(5).unwrap_or_default(),
+            enclosing_symbol_id: row.get(6).unwrap_or(None),
+            package_name: row.get(7)?,
+            name: row.get(8)?,
+            kind: row.get(9)?,
+            stereotype: row.get(10)?,
+            modifiers: serde_json::from_str(&modifiers_str).unwrap_or_default(),
+            annotations: serde_json::from_str(&annotations_str).unwrap_or_default(),
+            superclass: row.get(13)?,
             implements: serde_json::from_str(&implements_str).unwrap_or_default(),
             imports: serde_json::from_str(&imports_str).unwrap_or_default(),
-            file_path: row.get(10)?,
-            start_line: row.get::<_, i64>(11)? as usize,
-            end_line: row.get::<_, i64>(12)? as usize,
+            file_path: row.get(16)?,
+            start_line: row.get::<_, i64>(17)? as usize,
+            end_line: row.get::<_, i64>(18)? as usize,
+            start_column: row.get::<_, i64>(19).unwrap_or(0) as usize,
+            end_column: row.get::<_, i64>(20).unwrap_or(0) as usize,
+            parse_status: row
+                .get::<_, String>(21)
+                .unwrap_or_else(|_| "complete".into()),
             fields: serde_json::from_str(&fields_str).unwrap_or_default(),
             methods: serde_json::from_str(&methods_str).unwrap_or_default(),
         })
@@ -504,21 +892,97 @@ pub fn query_symbols_for_env(db_path: &Path, env_id: i64) -> SqlResult<Vec<Symbo
 pub fn query_edges_for_env(db_path: &Path, env_id: i64) -> SqlResult<Vec<EdgeRecord>> {
     let conn = open_connection(db_path)?;
     let mut stmt = conn.prepare(
-        "SELECT source_id, target_id, source_method, target_method, edge_kind, label
+        "SELECT source_id, target_id, source_method, target_method,
+                source_callable_id, target_callable_id, edge_kind, label,
+                resolution_state, evidence_kind, evidences_json, occurrence_count, runtime_dependent
          FROM edges
          WHERE environment_id = ?1",
     )?;
     let rows = stmt.query_map(params![env_id], |row| {
+        let res_raw: String = row
+            .get(8)
+            .unwrap_or_else(|_| "resolved_statically".into());
+        let ev_kind_raw: String = row.get(9).unwrap_or_else(|_| "static_deduction".into());
+        let evidences_raw: String = row.get(10).unwrap_or_else(|_| "[]".into());
+
+        let resolution_state: ResolutionState =
+            serde_json::from_str(&format!("\"{res_raw}\"")).unwrap_or_default();
+        let evidence_kind: EvidenceKind =
+            serde_json::from_str(&format!("\"{ev_kind_raw}\"")).unwrap_or_default();
+        let evidences: Vec<EvidenceItem> =
+            serde_json::from_str(&evidences_raw).unwrap_or_default();
+
         Ok(EdgeRecord {
             source_id: row.get(0)?,
             target_id: row.get(1)?,
             source_method: row.get(2)?,
             target_method: row.get(3)?,
-            edge_kind: row.get(4)?,
-            label: row.get(5)?,
+            source_callable_id: row.get(4).unwrap_or(None),
+            target_callable_id: row.get(5).unwrap_or(None),
+            edge_kind: row.get(6)?,
+            label: row.get(7)?,
+            resolution_state,
+            evidence_kind,
+            evidences,
+            occurrence_count: row.get::<_, i64>(11).unwrap_or(1) as usize,
+            runtime_dependent: row.get::<_, i64>(12).unwrap_or(0) != 0,
         })
     })?;
     rows.collect()
+}
+
+pub fn query_occurrences_for_env(
+    db_path: &Path,
+    env_id: i64,
+) -> SqlResult<Vec<RelationOccurrence>> {
+    let conn = open_connection(db_path)?;
+    let mut stmt = conn.prepare(
+        "SELECT occurrence_json FROM relation_occurrences WHERE environment_id = ?1",
+    )?;
+    let rows = stmt.query_map(params![env_id], |row| {
+        let s: String = row.get(0)?;
+        Ok(serde_json::from_str::<RelationOccurrence>(&s).ok())
+    })?;
+    Ok(rows.flatten().flatten().collect())
+}
+
+pub fn query_diagnostics_for_env(
+    db_path: &Path,
+    env_id: i64,
+) -> SqlResult<Vec<AnalysisDiagnostic>> {
+    let conn = open_connection(db_path)?;
+    let mut stmt = conn.prepare(
+        "SELECT severity, code, file_path, line, column_num, message
+         FROM project_diagnostics
+         WHERE environment_id = ?1
+         ORDER BY file_path ASC, line ASC",
+    )?;
+    let rows = stmt.query_map(params![env_id], |row| {
+        Ok(AnalysisDiagnostic {
+            severity: row.get(0)?,
+            code: row.get(1)?,
+            file_path: row.get(2)?,
+            line: row.get::<_, i64>(3)? as usize,
+            column: row.get::<_, i64>(4)? as usize,
+            message: row.get(5)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn query_config_beans_for_env(
+    db_path: &Path,
+    env_id: i64,
+) -> SqlResult<Vec<ConfigBeanBinding>> {
+    let conn = open_connection(db_path)?;
+    let mut stmt = conn.prepare(
+        "SELECT bean_json FROM config_beans WHERE environment_id = ?1",
+    )?;
+    let rows = stmt.query_map(params![env_id], |row| {
+        let s: String = row.get(0)?;
+        Ok(serde_json::from_str::<ConfigBeanBinding>(&s).ok())
+    })?;
+    Ok(rows.flatten().flatten().collect())
 }
 
 pub fn get_storage_stats(db_path: &Path) -> SqlResult<StorageStats> {

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<beans xmlns="http://www.springframework.org/schema/beans">
+
+    <!-- ATENCAO: A classe RegraTarifacaoLegado2009DeprecatedImpl continua no pacote mas NAO deve ser injetada! -->
+    <bean id="tarifacao2009InativaBean"
+          class="br.com.seguradora.endosso.core.calculo.RegraTarifacaoLegado2009DeprecatedImpl"/>
+
+    <!-- Estrategia ATIVA em producao desde Circular SUSEP 2018 -->
+    <bean id="tarifacaoSusep2018Bean"
+          class="br.com.seguradora.endosso.core.calculo.RegraTarifacaoSusep2018AtivaImpl"/>
+
+    <bean id="endossoService"
+          class="br.com.seguradora.endosso.core.service.EndossoServiceImpl">
+        <property name="regraTarifacaoStrategy" ref="tarifacaoSusep2018Bean"/>
+    </bean>
+
+</beans>

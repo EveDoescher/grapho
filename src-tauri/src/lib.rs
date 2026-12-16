@@ -1,11 +1,17 @@
+pub mod cobol;
 pub mod commands;
 pub mod detectors;
+pub mod ecosystem;
+pub mod gir;
 pub mod linker;
 pub mod models;
 pub mod parser;
 pub mod payload_engine;
 pub mod scanner;
 pub mod storage;
+
+#[cfg(test)]
+mod corpus_tests;
 
 use std::sync::Mutex;
 use tauri::Manager;

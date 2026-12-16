@@ -18,6 +18,13 @@ export interface SymbolIndex {
   implementationsByInterface: Map<string, string[]>;
 }
 
+const BEHAVIORAL_EDGE_KINDS = new Set([
+  "CALLS",
+  "INSTANTIATES",
+  "CICS_LINKS",
+  "WEB_REQUESTS",
+]);
+
 export function indexSymbols(snapshot: EnvironmentSnapshot): SymbolIndex {
   const byId = new Map<string, SymbolRecord>();
   const byName = new Map<string, SymbolRecord[]>();
@@ -30,11 +37,17 @@ export function indexSymbols(snapshot: EnvironmentSnapshot): SymbolIndex {
     byName.set(s.name, arr);
   }
   for (const edge of snapshot.edges) {
-    if (edge.edgeKind === "CALLS" && edge.sourceMethod && edge.targetMethod) {
+    if (BEHAVIORAL_EDGE_KINDS.has(edge.edgeKind) && edge.sourceMethod && edge.targetMethod) {
       const key = `${edge.sourceId}#${edge.sourceMethod}->${edge.targetMethod}`;
       const list = callsByMethod.get(key) ?? [];
       list.push(edge);
       callsByMethod.set(key, list);
+      if (edge.sourceCallableId) {
+        const callableKey = `${edge.sourceCallableId}->${edge.targetMethod}`;
+        const cList = callsByMethod.get(callableKey) ?? [];
+        cList.push(edge);
+        callsByMethod.set(callableKey, cList);
+      }
     } else if (edge.edgeKind === "IMPLEMENTS") {
       const list = implementationsByInterface.get(edge.sourceId) ?? [];
       list.push(edge.targetId);
@@ -646,40 +659,91 @@ export function buildFlowTree(
   );
 }
 
-/** Resolve only a unique declared receiver; interface dispatch remains uncertain. */
+/** Resolve only a unique statically-resolved receiver; runtime-dependent dispatch remains candidate. */
 export function resolveCallTarget(
-  _snapshot: EnvironmentSnapshot, idx: SymbolIndex, owner: SymbolRecord,
-  method: MethodSummary, call: MethodSummary["calls"][number], candidates = idx.callsByMethod.get(`${owner.id}#${method.name}->${call.methodName}`) ?? []
+  snapshot: EnvironmentSnapshot, idx: SymbolIndex, owner: SymbolRecord,
+  method: MethodSummary, call: MethodSummary["calls"][number],
+  candidates = idx.callsByMethod.get(`${method.id}->${call.methodName}`)
+    ?? idx.callsByMethod.get(`${owner.id}#${method.name}->${call.methodName}`)
+    ?? []
 ): EdgeRecord | null {
+  if (snapshot.occurrences && snapshot.occurrences.length > 0) {
+    const occ = snapshot.occurrences.find(o =>
+      o.sourceSymbolId === owner.id
+      && (o.sourceCallableId === method.id || o.sourceMethod === method.name)
+      && o.line === call.line
+      && (o.targetName === call.methodName || call.argLiterals.includes(o.targetName))
+    );
+    if (occ) {
+      if (occ.resolutionState !== "resolved_statically" || occ.candidateSymbolIds.length !== 1) {
+        return null;
+      }
+      const targetSymId = occ.candidateSymbolIds[0];
+      const targetCallId = occ.candidateCallableIds[0] ?? null;
+      const direct = snapshot.edges.find(e =>
+        e.sourceId === owner.id
+        && e.targetId === targetSymId
+        && (e.sourceCallableId === method.id || e.sourceMethod === method.name)
+        && (!targetCallId || !e.targetCallableId || e.targetCallableId === targetCallId)
+        && !e.runtimeDependent
+      );
+      return direct ?? null;
+    }
+  }
+
   const qualifier = call.qualifier?.replace(/^this\./, "");
+  const localType = method.localVariables?.find(v => v.name === qualifier)?.declaredType;
   const declaredType = !qualifier || qualifier === "this" ? owner.name
-    : owner.fields.find(f => f.name === qualifier)?.fieldType
+    : localType
+      ?? owner.fields.find(f => f.name === qualifier)?.fieldType
       ?? method.parameters.map(parseParam).find(p => p.name === qualifier)?.type
       ?? qualifier;
   const declared = resolveType(idx, declaredType, owner.projectId);
   if (!declared) return null;
-  const matches = candidates.filter(e => e.edgeKind === "CALLS" && e.sourceId === owner.id
-    && e.sourceMethod === method.name && e.targetMethod === call.methodName && e.targetId === declared.id);
+  const matches = candidates.filter(e => BEHAVIORAL_EDGE_KINDS.has(e.edgeKind) && e.sourceId === owner.id
+    && e.sourceMethod === method.name && e.targetMethod === call.methodName && e.targetId === declared.id
+    && !e.runtimeDependent);
   if (matches.length !== 1) return null;
-  if (declared.methods.filter(m => m.name === call.methodName).length !== 1) return null;
+  if (declared.kind.toLowerCase() === "interface") return null;
   return matches[0];
 }
 
-/** Candidates for an interface receiver are possible dispatch targets, never observed calls. */
+/** Candidates for an interface/polymorphic/config-wired receiver are possible dispatch targets, never proven runtime calls. */
 export function possibleDispatchTargets(
-  _snapshot: EnvironmentSnapshot, idx: SymbolIndex, owner: SymbolRecord,
+  snapshot: EnvironmentSnapshot, idx: SymbolIndex, owner: SymbolRecord,
   method: MethodSummary, call: MethodSummary["calls"][number]
 ): SymbolRecord[] {
+  if (snapshot.occurrences && snapshot.occurrences.length > 0) {
+    const occ = snapshot.occurrences.find(o =>
+      o.sourceSymbolId === owner.id
+      && (o.sourceCallableId === method.id || o.sourceMethod === method.name)
+      && o.line === call.line
+      && (o.targetName === call.methodName || call.argLiterals.includes(o.targetName))
+    );
+    if (occ && occ.candidateSymbolIds.length > 0) {
+      const seen = new Set<string>();
+      const out: SymbolRecord[] = [];
+      for (const cid of occ.candidateSymbolIds) {
+        if (seen.has(cid)) continue;
+        seen.add(cid);
+        const sym = idx.byId.get(cid);
+        if (sym) out.push(sym);
+      }
+      return out;
+    }
+  }
+
   const qualifier = call.qualifier?.replace(/^this\./, "");
   if (!qualifier || qualifier === "this") return [];
-  const type = owner.fields.find(f => f.name === qualifier)?.fieldType
+  const type = method.localVariables?.find(v => v.name === qualifier)?.declaredType
+    ?? owner.fields.find(f => f.name === qualifier)?.fieldType
     ?? method.parameters.map(parseParam).find(p => p.name === qualifier)?.type;
   if (!type) return [];
   const contract = resolveType(idx, type, owner.projectId);
   if (!contract || contract.kind.toLowerCase() !== "interface") return [];
   const implementationIds = new Set(idx.implementationsByInterface.get(contract.id) ?? []);
   return [...implementationIds].map(id => idx.byId.get(id)).filter((candidate): candidate is SymbolRecord =>
-    !!candidate && candidate.methods.filter(m => m.name === call.methodName).length === 1
+    !!candidate && candidate.methods.filter(m => m.name === call.methodName).length >= 1
     && (idx.callsByMethod.get(`${owner.id}#${method.name}->${call.methodName}`) ?? []).some(e => e.targetId === candidate.id)
   );
 }
@@ -690,8 +754,25 @@ export function structuralEdges(snapshot: EnvironmentSnapshot, idx: SymbolIndex)
   for (const symbol of snapshot.symbols) {
     if (!symbol.superclass) continue;
     const parent = resolveType(idx, symbol.superclass, symbol.projectId);
-    if (parent && parent.id !== symbol.id) edges.push({sourceId: symbol.id, targetId: parent.id,
-      sourceMethod: null, targetMethod: null, edgeKind: "EXTENDS", label: "extends " + symbol.superclass});
+    if (
+      parent &&
+      parent.id !== symbol.id &&
+      !edges.some(
+        (e) =>
+          e.edgeKind === "EXTENDS" &&
+          e.sourceId === symbol.id &&
+          e.targetId === parent.id
+      )
+    ) {
+      edges.push({
+        sourceId: symbol.id,
+        targetId: parent.id,
+        sourceMethod: null,
+        targetMethod: null,
+        edgeKind: "EXTENDS",
+        label: "extends " + symbol.superclass,
+      });
+    }
   }
   return edges;
 }

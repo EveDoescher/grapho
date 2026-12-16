@@ -1,10 +1,11 @@
+use crate::gir::{OperationalCoverage, GIR_SCHEMA_VERSION};
 use crate::linker::{
-    build_environment_edges, compute_project_links, extract_external_boundaries,
+    compute_project_links, extract_external_boundaries, resolve_environment_graph,
 };
 use crate::models::{EnvironmentRecord, EnvironmentSnapshot, ProjectRecord, StorageStats};
-use crate::parser::parse_java_files;
-use crate::scanner::scan_project_directory_with_exclusions;
-use crate::storage;
+use crate::parser::parse_java_files_with_diagnostics;
+use crate::scanner::{read_source_resilient, scan_project_directory_with_exclusions};
+use crate::storage::{self, ProjectArtifactsPayload};
 use crate::AppState;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -157,8 +158,8 @@ pub fn read_symbol_source(
     start_line: usize,
     end_line: usize,
 ) -> Result<String, String> {
-    let content = std::fs::read_to_string(&file_path)
-        .map_err(|e| format!("Nao foi possivel ler o arquivo {file_path}: {e}"))?;
+    let decoded = read_source_resilient(Path::new(&file_path))?;
+    let content = decoded.text;
 
     let lines: Vec<&str> = content.lines().collect();
     if lines.is_empty() {
@@ -350,25 +351,119 @@ pub fn vacuum_database(state: State<'_, AppState>) -> Result<StorageStats, Strin
     storage::vacuum_database(&db_path).map_err(|e| e.to_string())
 }
 
-fn index_project_in_env(
+pub(crate) fn index_project_in_env(
     db_path: &Path,
     env_id: i64,
     root: PathBuf,
     excluded_directories: &[String],
 ) -> Result<ProjectRecord, String> {
     let started = Instant::now();
-    if excluded_directories.iter().any(|name| name.trim().is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\')) {
+    if excluded_directories.iter().any(|name| {
+        name.trim().is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\\')
+    }) {
         return Err("Informe apenas nomes de pastas nas exclusões, sem caminhos.".to_string());
     }
     let before = crate::scanner::project_fingerprint(&root, excluded_directories).ok();
     let scanned = scan_project_directory_with_exclusions(&root, excluded_directories)?;
-    let symbols = parse_java_files(&scanned.project_name, &scanned.java_files);
+
+    let mut java_parsed =
+        parse_java_files_with_diagnostics(&scanned.project_name, Some(&root), &scanned.java_files);
+    let cobol_parsed = crate::cobol::parse_cobol_and_copybooks(
+        &scanned.project_name,
+        Some(&root),
+        &scanned.cobol_files,
+        &scanned.copybook_files,
+    );
+    let eco_parsed = crate::ecosystem::parse_corporate_ecosystem(
+        &scanned.project_name,
+        Some(&root),
+        &scanned.xml_config_files,
+        &scanned.web_files,
+    );
+
+    // Enrich Java HttpServlet classes mapped via `web.xml` `<servlet-mapping>`
+    for (servlet_class, url_pattern, _, _) in &eco_parsed.servlet_mappings {
+        for sym in &mut java_parsed.symbols {
+            if sym.qualified_name == *servlet_class {
+                if sym.stereotype == "CLASS" {
+                    sym.stereotype = "REST".into();
+                }
+                for m in &mut sym.methods {
+                    let verb = match m.name.as_str() {
+                        "doGet" => Some("GET"),
+                        "doPost" => Some("POST"),
+                        "doPut" => Some("PUT"),
+                        "doDelete" => Some("DELETE"),
+                        "service" => Some("HTTP"),
+                        _ => None,
+                    };
+                    if let Some(v) = verb {
+                        if m.http_method.is_none() {
+                            m.http_method = Some(v.into());
+                        }
+                        if m.route_path.is_none() {
+                            m.route_path = Some(url_pattern.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut symbols = Vec::with_capacity(
+        java_parsed.symbols.len() + cobol_parsed.symbols.len() + eco_parsed.web_symbols.len(),
+    );
+    symbols.extend(java_parsed.symbols);
+    symbols.extend(cobol_parsed.symbols);
+    symbols.extend(eco_parsed.web_symbols);
+
+    let mut inventory = scanned.inventory;
+    inventory.extend(java_parsed.inventory);
+    inventory.extend(cobol_parsed.inventory);
+    inventory.extend(eco_parsed.inventory);
+
+    let mut diagnostics = scanned.diagnostics;
+    diagnostics.extend(java_parsed.diagnostics);
+    diagnostics.extend(cobol_parsed.diagnostics);
+    diagnostics.extend(eco_parsed.diagnostics);
+
+    let coverage = OperationalCoverage {
+        discovered_files: scanned.coverage.discovered_files,
+        analyzed_complete: java_parsed.complete_count
+            + cobol_parsed.complete_count
+            + eco_parsed.complete_count,
+        analyzed_partial: java_parsed.partial_count
+            + cobol_parsed.partial_count
+            + eco_parsed.partial_count,
+        excluded_files: scanned.coverage.excluded_files,
+        failed_files: scanned.coverage.failed_files
+            + java_parsed.failed_count
+            + cobol_parsed.failed_count
+            + eco_parsed.failed_count,
+        encoding_fallbacks: java_parsed.encoding_fallbacks + cobol_parsed.encoding_fallbacks,
+        missing_dependencies: 0,
+        missing_copybooks: cobol_parsed.missing_copybooks,
+        resolved_calls: 0,
+        ambiguous_calls: 0,
+        unresolved_calls: 0,
+        external_calls: 0,
+    };
+
     let after = crate::scanner::project_fingerprint(&root, excluded_directories).ok();
-    let stable = if before.is_some() && before == after { after } else { None };
+    let stable = if before.is_some() && before == after {
+        after
+    } else {
+        None
+    };
 
     let methods_count: usize = symbols.iter().map(|s| s.methods.len()).sum();
     let entrypoints_count: usize = symbols
         .iter()
+        .filter(|s| s.kind != "WebPage")
         .map(|s| {
             let method_eps = s
                 .methods
@@ -385,6 +480,9 @@ fn index_project_in_env(
         })
         .sum();
 
+    let cobol_files_count = scanned.cobol_files.len() + scanned.copybook_files.len();
+    let web_files_count = scanned.web_files.len();
+
     let record = ProjectRecord {
         id: 0,
         environment_id: env_id,
@@ -400,6 +498,10 @@ fn index_project_in_env(
         java_files_count: scanned.java_files.len(),
         xml_files_count: scanned.xml_files_count,
         wsdl_files_count: scanned.wsdl_files_count,
+        cobol_files_count,
+        web_files_count,
+        modules: scanned.modules,
+        coverage,
         classes_count: symbols.len(),
         methods_count,
         entrypoints_count,
@@ -407,7 +509,18 @@ fn index_project_in_env(
         scan_duration_ms: started.elapsed().as_millis() as u64,
     };
 
-    storage::upsert_project_and_symbols(db_path, &record, &symbols, stable.as_deref()).map_err(|e| e.to_string())
+    storage::upsert_project_symbols_and_artifacts(
+        db_path,
+        &record,
+        &symbols,
+        stable.as_deref(),
+        ProjectArtifactsPayload {
+            inventory: &inventory,
+            diagnostics: &diagnostics,
+            config_beans: &eco_parsed.config_beans,
+        },
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -468,19 +581,80 @@ fn inspect_environment_freshness(db_path: &Path, env_id: i64, excluded: &[String
         }).collect())
 }
 
-fn relink_environment(db_path: &Path, env_id: i64) -> Result<(), String> {
+pub(crate) fn relink_environment(db_path: &Path, env_id: i64) -> Result<(), String> {
+    let projects = storage::list_projects_for_env(db_path, env_id).map_err(|e| e.to_string())?;
     let all_symbols = storage::query_symbols_for_env(db_path, env_id).map_err(|e| e.to_string())?;
-    let edges = build_environment_edges(&all_symbols);
-    storage::replace_environment_edges(db_path, env_id, &edges).map_err(|e| e.to_string())
+    let config_beans =
+        storage::query_config_beans_for_env(db_path, env_id).map_err(|e| e.to_string())?;
+    let linked = resolve_environment_graph(&projects, &all_symbols, &config_beans);
+
+    storage::replace_environment_edges_and_occurrences(
+        db_path,
+        env_id,
+        &linked.edges,
+        &linked.occurrences,
+    )
+    .map_err(|e| e.to_string())?;
+
+    for proj in &projects {
+        let mut cov = proj.coverage.clone();
+        if let Some(stats) = linked.coverage_by_project.get(&proj.id) {
+            cov.resolved_calls = stats.resolved_calls;
+            cov.ambiguous_calls = stats.ambiguous_calls;
+            cov.unresolved_calls = stats.unresolved_calls;
+            cov.external_calls = stats.external_calls;
+        } else {
+            cov.resolved_calls = 0;
+            cov.ambiguous_calls = 0;
+            cov.unresolved_calls = 0;
+            cov.external_calls = 0;
+        }
+        cov.missing_dependencies = proj
+            .dependencies
+            .iter()
+            .filter(|dep| {
+                !projects.iter().any(|other| {
+                    other.artifact_id.as_deref() == Some(dep.artifact_id.as_str())
+                        || other.name == dep.artifact_id
+                        || other.modules.iter().any(|m| m == &dep.artifact_id)
+                })
+            })
+            .count();
+        storage::update_project_coverage(db_path, proj.id, &cov).map_err(|e| e.to_string())?;
+    }
+
+    Ok(())
 }
 
-fn build_snapshot(db_path: &Path, env_id: i64) -> Result<EnvironmentSnapshot, String> {
+pub(crate) fn build_snapshot(db_path: &Path, env_id: i64) -> Result<EnvironmentSnapshot, String> {
     let environment = storage::get_environment(db_path, env_id).map_err(|e| e.to_string())?;
     let projects = storage::list_projects_for_env(db_path, env_id).map_err(|e| e.to_string())?;
     let symbols = storage::query_symbols_for_env(db_path, env_id).map_err(|e| e.to_string())?;
     let edges = storage::query_edges_for_env(db_path, env_id).map_err(|e| e.to_string())?;
+    let occurrences =
+        storage::query_occurrences_for_env(db_path, env_id).map_err(|e| e.to_string())?;
+    let diagnostics =
+        storage::query_diagnostics_for_env(db_path, env_id).map_err(|e| e.to_string())?;
+    let config_beans =
+        storage::query_config_beans_for_env(db_path, env_id).map_err(|e| e.to_string())?;
     let project_links = compute_project_links(&projects, &symbols, &edges);
     let boundaries = extract_external_boundaries(&symbols);
+
+    let mut total_cov = OperationalCoverage::default();
+    for p in &projects {
+        total_cov.discovered_files += p.coverage.discovered_files;
+        total_cov.analyzed_complete += p.coverage.analyzed_complete;
+        total_cov.analyzed_partial += p.coverage.analyzed_partial;
+        total_cov.excluded_files += p.coverage.excluded_files;
+        total_cov.failed_files += p.coverage.failed_files;
+        total_cov.encoding_fallbacks += p.coverage.encoding_fallbacks;
+        total_cov.missing_dependencies += p.coverage.missing_dependencies;
+        total_cov.missing_copybooks += p.coverage.missing_copybooks;
+        total_cov.resolved_calls += p.coverage.resolved_calls;
+        total_cov.ambiguous_calls += p.coverage.ambiguous_calls;
+        total_cov.unresolved_calls += p.coverage.unresolved_calls;
+        total_cov.external_calls += p.coverage.external_calls;
+    }
 
     Ok(EnvironmentSnapshot {
         environment,
@@ -489,5 +663,10 @@ fn build_snapshot(db_path: &Path, env_id: i64) -> Result<EnvironmentSnapshot, St
         edges,
         project_links,
         boundaries,
+        occurrences,
+        diagnostics,
+        config_beans,
+        coverage: total_cov,
+        schema_version: GIR_SCHEMA_VERSION,
     })
 }

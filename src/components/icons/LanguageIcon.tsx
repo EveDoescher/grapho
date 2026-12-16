@@ -392,6 +392,36 @@ const TECH_CATALOG: Record<string, TechEntry> = {
       </svg>
     ),
   },
+  cobol: {
+    label: "COBOL",
+    renderSvg: () => renderCustomLangGlyph("cobol"),
+  },
+  ant: {
+    label: "Apache Ant",
+    renderSvg: () => (
+      <svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" style={{ color: "var(--c-rose)" }}>
+        <path d="M12 4L19 19H15.8L14.2 15.2H9.8L8.2 19H5L12 4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      </svg>
+    ),
+  },
+  eclipse: {
+    label: "Eclipse",
+    renderSvg: () => (
+      <svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" style={{ color: "var(--c-violet)" }}>
+        <circle cx="12.5" cy="12" r="7.5" stroke="currentColor" strokeWidth="2.1" />
+        <path d="M6 10H18.5M5.5 12H19M6 14H18.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  jquery: {
+    label: "jQuery / JSP",
+    renderSvg: () => (
+      <svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" style={{ color: "var(--c-sky)" }}>
+        <path d="M6.5 8.5C6.5 13.5 10.5 17.5 15.5 17.5C17.2 17.5 18.7 17 20 16" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+        <path d="M11 6.5C11 10.2 14 13.2 17.7 13.2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      </svg>
+    ),
+  },
 };
 
 export function TechIconOnly({

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<web-app xmlns="http://java.sun.com/xml/ns/javaee" version="2.5">
+    <display-name>PortalCorporativoEndossoLegadoWAR</display-name>
+
+    <!-- Servlet legado mantido desde 2010 para tela backoffice JSP -->
+    <servlet>
+        <servlet-name>EndossoLegadoAction</servlet-name>
+        <servlet-class>br.com.seguradora.endosso.api.servlet.EndossoLegadoActionServlet</servlet-class>
+    </servlet>
+
+    <servlet>
+        <servlet-name>ContingenciaCicsBatch</servlet-name>
+        <servlet-class>br.com.seguradora.endosso.api.servlet.ContingenciaCicsBatchServlet</servlet-class>
+    </servlet>
+
+    <servlet-mapping>
+        <servlet-name>EndossoLegadoAction</servlet-name>
+        <url-pattern>/legado/endossoAction.do</url-pattern>
+    </servlet-mapping>
+
+    <servlet-mapping>
+        <servlet-name>ContingenciaCicsBatch</servlet-name>
+        <url-pattern>/legado/contingenciaCics.do</url-pattern>
+    </servlet-mapping>
+</web-app>

@@ -1,8 +1,9 @@
+use crate::gir::{AnalysisDiagnostic, FileInventoryEntry, OperationalCoverage};
 use crate::models::MavenDependency;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use walkdir::{DirEntry, WalkDir};
 
 pub struct ScannedProjectFiles {
@@ -14,72 +15,226 @@ pub struct ScannedProjectFiles {
     pub group_id: Option<String>,
     pub artifact_id: Option<String>,
     pub dependencies: Vec<MavenDependency>,
+    pub modules: Vec<String>,
     pub java_files: Vec<PathBuf>,
+    pub cobol_files: Vec<PathBuf>,
+    pub copybook_files: Vec<PathBuf>,
+    pub xml_config_files: Vec<PathBuf>,
+    pub web_files: Vec<PathBuf>,
+    pub archive_files: Vec<PathBuf>,
     pub xml_files_count: usize,
     pub wsdl_files_count: usize,
+    pub inventory: Vec<FileInventoryEntry>,
+    pub diagnostics: Vec<AnalysisDiagnostic>,
+    pub coverage: OperationalCoverage,
+}
+
+pub struct DecodedSource {
+    pub text: String,
+    pub encoding: &'static str,
+    pub used_fallback: bool,
+}
+
+/// Reads source files resiliently without failing on legacy Windows-1252 / ISO-8859-1 or UTF-16 BOM files.
+pub fn read_source_resilient(path: &Path) -> Result<DecodedSource, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("Não foi possível ler o arquivo {}: {e}", path.display()))?;
+
+    if let Some(stripped) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        if let Ok(s) = std::str::from_utf8(stripped) {
+            return Ok(DecodedSource {
+                text: s.to_string(),
+                encoding: "utf-8-bom",
+                used_fallback: false,
+            });
+        }
+    }
+
+    if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() % 2 == 0 {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return Ok(DecodedSource {
+            text: String::from_utf16_lossy(&units),
+            encoding: "utf-16le",
+            used_fallback: true,
+        });
+    }
+
+    if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() % 2 == 0 {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return Ok(DecodedSource {
+            text: String::from_utf16_lossy(&units),
+            encoding: "utf-16be",
+            used_fallback: true,
+        });
+    }
+
+    if let Ok(s) = String::from_utf8(bytes.clone()) {
+        return Ok(DecodedSource {
+            text: s,
+            encoding: "utf-8",
+            used_fallback: false,
+        });
+    }
+
+    // Windows-1252 / ISO-8859-1 lossless single-byte mapping common in corporate Java & COBOL
+    let mut text = String::with_capacity(bytes.len());
+    for &b in &bytes {
+        text.push(decode_cp1252_byte(b));
+    }
+    Ok(DecodedSource {
+        text,
+        encoding: "windows-1252",
+        used_fallback: true,
+    })
+}
+
+fn decode_cp1252_byte(b: u8) -> char {
+    match b {
+        0x80 => '\u{20AC}',
+        0x82 => '\u{201A}',
+        0x83 => '\u{0192}',
+        0x84 => '\u{201E}',
+        0x85 => '\u{2026}',
+        0x86 => '\u{2020}',
+        0x87 => '\u{2021}',
+        0x88 => '\u{02C6}',
+        0x89 => '\u{2030}',
+        0x8A => '\u{0160}',
+        0x8B => '\u{2039}',
+        0x8C => '\u{0152}',
+        0x8E => '\u{017D}',
+        0x91 => '\u{2018}',
+        0x92 => '\u{2019}',
+        0x93 => '\u{201C}',
+        0x94 => '\u{201D}',
+        0x95 => '\u{2022}',
+        0x96 => '\u{2013}',
+        0x97 => '\u{2014}',
+        0x98 => '\u{02DC}',
+        0x99 => '\u{2122}',
+        0x9A => '\u{0161}',
+        0x9B => '\u{203A}',
+        0x9C => '\u{0153}',
+        0x9E => '\u{017E}',
+        0x9F => '\u{0178}',
+        other => char::from(other),
+    }
+}
+
+fn default_ignored_dir_reason(entry: &DirEntry) -> Option<&'static str> {
+    if !entry.file_type().is_dir() {
+        return None;
+    }
+    let name = entry.file_name().to_str()?;
+    match name {
+        ".git" | ".svn" => Some("diretório de controle de versão (política padrão)"),
+        "target" | "build" | "out" | "bin" => Some("diretório de saída de compilação (política padrão)"),
+        "node_modules" | ".gradle" => Some("cache/dependências externas de build (política padrão)"),
+        ".idea" | ".vscode" => Some("metadados locais de IDE (política padrão)"),
+        _ => None,
+    }
 }
 
 fn is_ignored_dir(entry: &DirEntry) -> bool {
-    if !entry.file_type().is_dir() {
-        return false;
-    }
-    entry
-        .file_name()
-        .to_str()
-        .map(|name| {
-            matches!(
-                name,
-                ".git"
-                    | ".svn"
-                    | "target"
-                    | "build"
-                    | "node_modules"
-                    | ".idea"
-                    | ".vscode"
-                    | "out"
-                    | "bin"
-                    | ".gradle"
-            )
-        })
-        .unwrap_or(false)
+    default_ignored_dir_reason(entry).is_some()
+}
+
+fn is_relevant_fingerprint_file(ext: &str, filename: &str) -> bool {
+    matches!(
+        ext,
+        "java"
+            | "cbl"
+            | "cob"
+            | "cobol"
+            | "cpy"
+            | "xml"
+            | "xsd"
+            | "wsdl"
+            | "gradle"
+            | "kts"
+            | "properties"
+            | "yml"
+            | "yaml"
+            | "jsp"
+            | "jspx"
+            | "html"
+            | "htm"
+            | "js"
+            | "jcl"
+    ) || matches!(
+        filename,
+        "Dockerfile" | "package.json" | "Cargo.toml" | ".project" | ".classpath" | "build.xml"
+    )
 }
 
 /// A local fingerprint of relevant input bytes; never stores source content.
 pub fn project_fingerprint(root: &Path, excluded_directories: &[String]) -> Result<String, String> {
-    if !root.is_dir() { return Err(format!("Pasta indisponível: {}", root.display())); }
+    if !root.is_dir() {
+        return Err(format!("Pasta indisponível: {}", root.display()));
+    }
     let mut paths = Vec::new();
-    for entry in WalkDir::new(root).follow_links(false).into_iter().filter_entry(|e|
-        e.depth() == 0 || (!is_ignored_dir(e) && !(e.file_type().is_dir() && excluded_directories.iter().any(|n| e.file_name().to_str() == Some(n.as_str()))))) {
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            e.depth() == 0
+                || (!is_ignored_dir(e)
+                    && !(e.file_type().is_dir()
+                        && excluded_directories
+                            .iter()
+                            .any(|n| e.file_name().to_str() == Some(n.as_str()))))
+        })
+    {
         let entry = entry.map_err(|e| format!("Não foi possível verificar os arquivos: {e}"))?;
-        if !entry.file_type().is_file() { continue; }
+        if !entry.file_type().is_file() {
+            continue;
+        }
         let path = entry.path();
-        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if matches!(ext.as_str(), "java" | "xml" | "xsd" | "wsdl" | "gradle" | "kts" | "properties" | "yml" | "yaml")
-            || matches!(filename, "Dockerfile" | "package.json" | "Cargo.toml") {
+        if is_relevant_fingerprint_file(ext.as_str(), filename) {
             paths.push(path.to_path_buf());
         }
     }
     paths.sort();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let mut excluded = excluded_directories.to_vec(); excluded.sort(); excluded.dedup();
+    let mut excluded = excluded_directories.to_vec();
+    excluded.sort();
+    excluded.dedup();
     excluded.hash(&mut hasher);
     let mut buffer = [0u8; 16384];
     for path in paths {
-        path.strip_prefix(root).unwrap_or(&path).to_string_lossy().hash(&mut hasher);
-        let mut file = std::fs::File::open(&path).map_err(|e| format!("Não foi possível ler {}: {e}", path.display()))?;
-        loop { let n = file.read(&mut buffer).map_err(|e| format!("Não foi possível ler {}: {e}", path.display()))?;
-            if n == 0 { break; } hasher.write(&buffer[..n]); }
+        path.strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .hash(&mut hasher);
+        let mut file = std::fs::File::open(&path)
+            .map_err(|e| format!("Não foi possível ler {}: {e}", path.display()))?;
+        loop {
+            let n = file
+                .read(&mut buffer)
+                .map_err(|e| format!("Não foi possível ler {}: {e}", path.display()))?;
+            if n == 0 {
+                break;
+            }
+            hasher.write(&buffer[..n]);
+        }
     }
-    Ok(format!("v1:{:016x}", hasher.finish()))
+    Ok(format!("v2:{:016x}", hasher.finish()))
 }
 
 fn normalize_java_version(raw: &str) -> Option<String> {
-    let cleaned = raw
-        .trim()
-        .trim_matches('"')
-        .trim_matches('\'')
-        .trim();
+    let cleaned = raw.trim().trim_matches('"').trim_matches('\'').trim();
     if cleaned.is_empty() || cleaned.starts_with("${") {
         return None;
     }
@@ -124,7 +279,10 @@ pub fn scan_project_directory(root_path: &Path) -> Result<ScannedProjectFiles, S
     scan_project_directory_with_exclusions(root_path, &[])
 }
 
-pub fn scan_project_directory_with_exclusions(root_path: &Path, excluded_directories: &[String]) -> Result<ScannedProjectFiles, String> {
+pub fn scan_project_directory_with_exclusions(
+    root_path: &Path,
+    excluded_directories: &[String],
+) -> Result<ScannedProjectFiles, String> {
     if !root_path.exists() || !root_path.is_dir() {
         return Err(format!(
             "Diretorio invalido ou inacessivel: {}",
@@ -141,6 +299,9 @@ pub fn scan_project_directory_with_exclusions(root_path: &Path, excluded_directo
     let has_pom = root_path.join("pom.xml").exists();
     let has_gradle =
         root_path.join("build.gradle").exists() || root_path.join("build.gradle.kts").exists();
+    let has_ant = root_path.join("build.xml").exists();
+    let has_eclipse =
+        root_path.join(".project").exists() || root_path.join(".classpath").exists();
     let has_package_json = root_path.join("package.json").exists();
     let has_cargo = root_path.join("Cargo.toml").exists();
 
@@ -148,6 +309,10 @@ pub fn scan_project_directory_with_exclusions(root_path: &Path, excluded_directo
         Some("maven".to_string())
     } else if has_gradle {
         Some("gradle".to_string())
+    } else if has_ant {
+        Some("ant".to_string())
+    } else if has_eclipse {
+        Some("eclipse".to_string())
     } else if has_package_json {
         Some("npm".to_string())
     } else if has_cargo {
@@ -156,10 +321,13 @@ pub fn scan_project_directory_with_exclusions(root_path: &Path, excluded_directo
         None
     };
 
-    let (group_id, artifact_id, pom_name, mut dependencies, pom_java_version) =
+    let (group_id, artifact_id, pom_name, mut dependencies, pom_java_version, mut modules) =
         parse_pom_file(&root_path.join("pom.xml"));
+
+    let eclipse_name = parse_eclipse_project_name(&root_path.join(".project"));
     let project_name = pom_name
         .or_else(|| artifact_id.clone())
+        .or(eclipse_name)
         .unwrap_or(fallback_name);
 
     let mut language_version = pom_java_version
@@ -167,8 +335,18 @@ pub fn scan_project_directory_with_exclusions(root_path: &Path, excluded_directo
         .or_else(|| detect_eclipse_java_version(root_path));
 
     let mut java_files = Vec::new();
+    let mut cobol_files = Vec::new();
+    let mut copybook_files = Vec::new();
+    let mut xml_config_files = Vec::new();
+    let mut web_files = Vec::new();
+    let mut archive_files = Vec::new();
     let mut xml_files_count = 0usize;
     let mut wsdl_files_count = 0usize;
+
+    let mut inventory = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut coverage = OperationalCoverage::default();
+
     let mut lang_counts: HashMap<&'static str, usize> = HashMap::new();
     let mut tech_set: HashSet<String> = HashSet::new();
 
@@ -185,16 +363,91 @@ pub fn scan_project_directory_with_exclusions(root_path: &Path, excluded_directo
         tech_set.insert("docker".to_string());
     }
 
-    let walker = WalkDir::new(root_path)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| e.depth() == 0 || (!is_ignored_dir(e) && !(e.file_type().is_dir() && excluded_directories.iter().any(|name| e.file_name().to_str() == Some(name.as_str())))));
+    let mut it = WalkDir::new(root_path).follow_links(false).into_iter();
+    while let Some(entry_res) = it.next() {
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(err) => {
+                coverage.failed_files += 1;
+                let err_path = err
+                    .path()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|| root_path.to_string_lossy().to_string());
+                diagnostics.push(AnalysisDiagnostic {
+                    severity: "warning".into(),
+                    code: "UNREADABLE_ENTRY".into(),
+                    file_path: err_path.clone(),
+                    line: 1,
+                    column: 1,
+                    message: format!("Entrada inacessível durante varredura: {err}"),
+                });
+                inventory.push(FileInventoryEntry {
+                    file_path: err_path.clone(),
+                    relative_path: err_path,
+                    language: "unknown".into(),
+                    status: "failed".into(),
+                    encoding: "unknown".into(),
+                    reason: Some(err.to_string()),
+                    lines_count: 0,
+                });
+                continue;
+            }
+        };
 
-    for entry in walker.flatten() {
+        if entry.depth() > 0 && entry.file_type().is_dir() {
+            let dir_name = entry.file_name().to_str().unwrap_or("");
+            if excluded_directories.iter().any(|ex| ex == dir_name) {
+                coverage.excluded_files += 1;
+                let rel = entry
+                    .path()
+                    .strip_prefix(root_path)
+                    .unwrap_or(entry.path())
+                    .to_string_lossy()
+                    .to_string();
+                inventory.push(FileInventoryEntry {
+                    file_path: entry.path().to_string_lossy().to_string(),
+                    relative_path: rel,
+                    language: "directory".into(),
+                    status: "excluded".into(),
+                    encoding: "n/a".into(),
+                    reason: Some("diretório excluído pelas configurações do usuário".into()),
+                    lines_count: 0,
+                });
+                it.skip_current_dir();
+                continue;
+            }
+            if let Some(reason) = default_ignored_dir_reason(&entry) {
+                coverage.excluded_files += 1;
+                let rel = entry
+                    .path()
+                    .strip_prefix(root_path)
+                    .unwrap_or(entry.path())
+                    .to_string_lossy()
+                    .to_string();
+                inventory.push(FileInventoryEntry {
+                    file_path: entry.path().to_string_lossy().to_string(),
+                    relative_path: rel,
+                    language: "directory".into(),
+                    status: "excluded".into(),
+                    encoding: "n/a".into(),
+                    reason: Some(reason.into()),
+                    lines_count: 0,
+                });
+                it.skip_current_dir();
+                continue;
+            }
+        }
+
         if !entry.file_type().is_file() {
             continue;
         }
+
         let path = entry.path();
+        let rel = path
+            .strip_prefix(root_path)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
         if file_name == "Dockerfile" || file_name.starts_with("docker-compose.") {
@@ -202,7 +455,17 @@ pub fn scan_project_directory_with_exclusions(root_path: &Path, excluded_directo
         }
 
         if file_name == "pom.xml" && path != root_path.join("pom.xml") {
-            let (_, _, _, sub_deps, sub_ver) = parse_pom_file(path);
+            let (_, sub_art, _, sub_deps, sub_ver, sub_mods) = parse_pom_file(path);
+            if let Some(mod_id) = sub_art {
+                if !modules.contains(&mod_id) {
+                    modules.push(mod_id);
+                }
+            }
+            for m in sub_mods {
+                if !modules.contains(&m) {
+                    modules.push(m);
+                }
+            }
             if language_version.is_none() {
                 language_version = sub_ver;
             }
@@ -216,26 +479,83 @@ pub fn scan_project_directory_with_exclusions(root_path: &Path, excluded_directo
             }
         }
 
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            match ext.to_ascii_lowercase().as_str() {
-                "java" => {
-                    *lang_counts.entry("java").or_default() += 1;
-                    java_files.push(path.to_path_buf());
+        if matches!(file_name, ".project" | "build.gradle" | "build.gradle.kts" | "build.xml")
+            && path.parent() != Some(root_path)
+        {
+            if let Some(parent_name) = path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+            {
+                let m = parent_name.to_string();
+                if !modules.contains(&m) {
+                    modules.push(m);
                 }
-                "kt" | "kts" => *lang_counts.entry("kotlin").or_default() += 1,
-                "ts" | "tsx" => *lang_counts.entry("typescript").or_default() += 1,
-                "js" | "jsx" => *lang_counts.entry("javascript").or_default() += 1,
-                "py" => *lang_counts.entry("python").or_default() += 1,
-                "cs" => *lang_counts.entry("csharp").or_default() += 1,
-                "rs" => *lang_counts.entry("rust").or_default() += 1,
-                "cbl" | "cob" | "cpy" => *lang_counts.entry("cobol").or_default() += 1,
-                "xml" | "xsd" => xml_files_count += 1,
-                "wsdl" => {
-                    wsdl_files_count += 1;
-                    tech_set.insert("soap".to_string());
-                }
-                _ => {}
             }
+        }
+
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        let ext_lower = ext.to_ascii_lowercase();
+
+        match ext_lower.as_str() {
+            "java" => {
+                coverage.discovered_files += 1;
+                *lang_counts.entry("java").or_default() += 1;
+                java_files.push(path.to_path_buf());
+            }
+            "cbl" | "cob" | "cobol" => {
+                coverage.discovered_files += 1;
+                *lang_counts.entry("cobol").or_default() += 1;
+                tech_set.insert("cics".to_string());
+                cobol_files.push(path.to_path_buf());
+            }
+            "cpy" => {
+                coverage.discovered_files += 1;
+                *lang_counts.entry("cobol").or_default() += 1;
+                copybook_files.push(path.to_path_buf());
+            }
+            "xml" | "xsd" => {
+                xml_files_count += 1;
+                if ext_lower == "xml" && file_name != "pom.xml" {
+                    coverage.discovered_files += 1;
+                    xml_config_files.push(path.to_path_buf());
+                }
+            }
+            "wsdl" => {
+                coverage.discovered_files += 1;
+                wsdl_files_count += 1;
+                tech_set.insert("soap".to_string());
+                xml_config_files.push(path.to_path_buf());
+            }
+            "jsp" | "jspx" | "html" | "htm" => {
+                coverage.discovered_files += 1;
+                web_files.push(path.to_path_buf());
+            }
+            "js" => {
+                // Targeted jQuery/AJAX integration scan without deep general JS AST promises
+                coverage.discovered_files += 1;
+                web_files.push(path.to_path_buf());
+            }
+            "war" | "jar" | "ear" => {
+                archive_files.push(path.to_path_buf());
+                inventory.push(FileInventoryEntry {
+                    file_path: path.to_string_lossy().to_string(),
+                    relative_path: rel,
+                    language: ext_lower,
+                    status: "metadata_only".into(),
+                    encoding: "binary".into(),
+                    reason: Some("artefato empacotado inventariado localmente sem execução".into()),
+                    lines_count: 0,
+                });
+            }
+            "kt" | "kts" => *lang_counts.entry("kotlin").or_default() += 1,
+            "ts" | "tsx" => *lang_counts.entry("typescript").or_default() += 1,
+            "py" => *lang_counts.entry("python").or_default() += 1,
+            "cs" => *lang_counts.entry("csharp").or_default() += 1,
+            "rs" => *lang_counts.entry("rust").or_default() += 1,
+            _ => {}
         }
     }
 
@@ -258,6 +578,9 @@ pub fn scan_project_directory_with_exclusions(root_path: &Path, excluded_directo
         }
         if a.contains("ojdbc") || g.contains("oracle") {
             tech_set.insert("oracle".to_string());
+        }
+        if a.contains("hibernate") {
+            tech_set.insert("hibernate".to_string());
         }
         if a.contains("jaxws") || a.contains("cxf") || a.contains("axis") || a.contains("wsdl") {
             tech_set.insert("soap".to_string());
@@ -288,9 +611,10 @@ pub fn scan_project_directory_with_exclusions(root_path: &Path, excluded_directo
         tech_set.insert("spring-classic".to_string());
     }
 
-    // Also scan Java imports/markers deterministically for CICS, REST, SOAP, EE namespaces
+    // Scan Java imports/markers deterministically using resilient reader
     for jpath in &java_files {
-        if let Ok(content) = std::fs::read_to_string(jpath) {
+        if let Ok(decoded) = read_source_resilient(jpath) {
+            let content = &decoded.text;
             if content.contains("ECIRequest")
                 || content.contains("JavaGateway")
                 || content.contains("Commarea")
@@ -320,14 +644,24 @@ pub fn scan_project_directory_with_exclusions(root_path: &Path, excluded_directo
         }
     }
 
-    let primary_language = lang_counts
-        .into_iter()
-        .max_by_key(|(_, count)| *count)
-        .map(|(lang, _)| lang.to_string())
-        .unwrap_or_else(|| "java".to_string());
+    let primary_language = if !java_files.is_empty() && !cobol_files.is_empty() {
+        if cobol_files.len() > java_files.len() {
+            "cobol".to_string()
+        } else {
+            "java".to_string()
+        }
+    } else {
+        lang_counts
+            .into_iter()
+            .max_by_key(|(_, count)| *count)
+            .map(|(lang, _)| lang.to_string())
+            .unwrap_or_else(|| "java".to_string())
+    };
 
     let mut technologies: Vec<String> = tech_set.into_iter().collect();
     technologies.sort();
+    modules.sort();
+    modules.dedup();
 
     Ok(ScannedProjectFiles {
         project_name,
@@ -338,30 +672,49 @@ pub fn scan_project_directory_with_exclusions(root_path: &Path, excluded_directo
         group_id,
         artifact_id,
         dependencies,
+        modules,
         java_files,
+        cobol_files,
+        copybook_files,
+        xml_config_files,
+        web_files,
+        archive_files,
         xml_files_count,
         wsdl_files_count,
+        inventory,
+        diagnostics,
+        coverage,
     })
+}
+
+fn parse_eclipse_project_name(project_file: &Path) -> Option<String> {
+    let decoded = read_source_resilient(project_file).ok()?;
+    let doc = roxmltree::Document::parse(&decoded.text).ok()?;
+    doc.root_element()
+        .children()
+        .find(|n| n.has_tag_name("name"))
+        .and_then(|n| n.text())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
 }
 
 fn detect_gradle_java_version(root_path: &Path) -> Option<String> {
     for fname in ["build.gradle", "build.gradle.kts"] {
         let p = root_path.join(fname);
-        let Ok(content) = std::fs::read_to_string(p) else {
+        let Ok(decoded) = read_source_resilient(&p) else {
             continue;
         };
-        for line in content.lines() {
+        for line in decoded.text.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with("//") {
                 continue;
             }
-            if trimmed.contains("JavaLanguageVersion.of(") {
-                if let Some(start) = trimmed.find("JavaLanguageVersion.of(") {
-                    let rest = &trimmed[start + "JavaLanguageVersion.of(".len()..];
-                    if let Some(end) = rest.find(')') {
-                        if let Some(v) = normalize_java_version(&rest[..end]) {
-                            return Some(v);
-                        }
+            if let Some(start) = trimmed.find("JavaLanguageVersion.of(") {
+                let rest = &trimmed[start + "JavaLanguageVersion.of(".len()..];
+                if let Some(end) = rest.find(')') {
+                    if let Some(v) = normalize_java_version(&rest[..end]) {
+                        return Some(v);
                     }
                 }
             }
@@ -380,10 +733,10 @@ fn detect_gradle_java_version(root_path: &Path) -> Option<String> {
 
 fn detect_eclipse_java_version(root_path: &Path) -> Option<String> {
     let p = root_path.join(".settings").join("org.eclipse.jdt.core.prefs");
-    let Ok(content) = std::fs::read_to_string(p) else {
+    let Ok(decoded) = read_source_resilient(&p) else {
         return None;
     };
-    for line in content.lines() {
+    for line in decoded.text.lines() {
         if let Some(val) = line.strip_prefix("org.eclipse.jdt.core.compiler.source=") {
             if let Some(v) = normalize_java_version(val) {
                 return Some(v);
@@ -401,12 +754,13 @@ fn parse_pom_file(
     Option<String>,
     Vec<MavenDependency>,
     Option<String>,
+    Vec<String>,
 ) {
-    let Ok(content) = std::fs::read_to_string(pom_path) else {
-        return (None, None, None, Vec::new(), None);
+    let Ok(decoded) = read_source_resilient(pom_path) else {
+        return (None, None, None, Vec::new(), None, Vec::new());
     };
-    let Ok(doc) = roxmltree::Document::parse(&content) else {
-        return (None, None, None, Vec::new(), None);
+    let Ok(doc) = roxmltree::Document::parse(&decoded.text) else {
+        return (None, None, None, Vec::new(), None, Vec::new());
     };
 
     let root = doc.root_element();
@@ -432,20 +786,30 @@ fn parse_pom_file(
     let artifact_id = direct_text("artifactId");
     let name = direct_text("name");
 
-    // Extract Java version from <properties> or maven-compiler-plugin <configuration>
+    let mut modules = Vec::new();
+    if let Some(mods_node) = root.children().find(|n| n.has_tag_name("modules")) {
+        for m in mods_node.children().filter(|c| c.has_tag_name("module")) {
+            if let Some(txt) = m.text().map(str::trim).filter(|s| !s.is_empty()) {
+                modules.push(txt.to_string());
+            }
+        }
+    }
+
     let mut java_ver: Option<String> = None;
+    let mut properties_map: HashMap<String, String> = HashMap::new();
     if let Some(props) = root.children().find(|n| n.has_tag_name("properties")) {
+        for child in props.children().filter(|c| c.is_element()) {
+            if let Some(val) = child.text().map(str::trim) {
+                properties_map.insert(child.tag_name().name().to_string(), val.to_string());
+            }
+        }
         for key in [
             "maven.compiler.release",
             "maven.compiler.source",
             "java.version",
             "jdk.version",
         ] {
-            if let Some(raw) = props
-                .children()
-                .find(|c| c.has_tag_name(key))
-                .and_then(|c| c.text())
-            {
+            if let Some(raw) = properties_map.get(key) {
                 if let Some(v) = normalize_java_version(raw) {
                     java_ver = Some(v);
                     break;
@@ -472,7 +836,8 @@ fn parse_pom_file(
                         .find(|c| c.has_tag_name(key))
                         .and_then(|c| c.text())
                     {
-                        if let Some(v) = normalize_java_version(raw) {
+                        let resolved = resolve_pom_property(raw, &properties_map);
+                        if let Some(v) = normalize_java_version(&resolved) {
                             java_ver = Some(v);
                             break;
                         }
@@ -499,17 +864,41 @@ fn parse_pom_file(
                 .map(str::trim)
                 .unwrap_or("")
                 .to_string();
+            let dep_version = node
+                .children()
+                .find(|c| c.has_tag_name("version"))
+                .and_then(|c| c.text())
+                .map(|t| resolve_pom_property(t.trim(), &properties_map))
+                .filter(|s| !s.is_empty());
+            let dep_scope = node
+                .children()
+                .find(|c| c.has_tag_name("scope"))
+                .and_then(|c| c.text())
+                .map(|t| t.trim().to_string())
+                .filter(|s| !s.is_empty());
 
             if !dep_artifact.is_empty() {
                 deps.push(MavenDependency {
                     group_id: dep_group,
                     artifact_id: dep_artifact,
+                    version: dep_version,
+                    scope: dep_scope,
                 });
             }
         }
     }
 
-    (group_id, artifact_id, name, deps, java_ver)
+    (group_id, artifact_id, name, deps, java_ver, modules)
+}
+
+fn resolve_pom_property(raw: &str, props: &HashMap<String, String>) -> String {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
+        if let Some(found) = props.get(inner) {
+            return found.clone();
+        }
+    }
+    trimmed.to_string()
 }
 
 #[cfg(test)]
@@ -517,7 +906,10 @@ mod reform_tests {
     use super::*;
     #[test]
     fn custom_exclusions_preserve_default_filters_and_source_files() {
-        let suffix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir().join(format!("grapho-scan-test-{suffix}"));
         for directory in ["src", "generated", "target"] {
             std::fs::create_dir_all(root.join(directory)).unwrap();
@@ -525,14 +917,21 @@ mod reform_tests {
         }
         let result = scan_project_directory_with_exclusions(&root, &["generated".into()]).unwrap();
         assert_eq!(result.java_files.len(), 1);
-        assert!(result.java_files[0].ends_with("src/Example.java"));
-        assert_eq!(std::fs::read_to_string(root.join("generated/Example.java")).unwrap(), "class Example {}");
+        assert!(result.java_files[0].ends_with("src/Example.java") || result.java_files[0].ends_with("src\\Example.java"));
+        assert!(result.coverage.excluded_files >= 2);
+        assert_eq!(
+            std::fs::read_to_string(root.join("generated/Example.java")).unwrap(),
+            "class Example {}"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn fingerprint_detects_edits_additions_deletions_and_exclusions() {
-        let suffix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir().join(format!("grapho-fingerprint-test-{suffix}"));
         std::fs::create_dir_all(root.join("src")).unwrap();
         let file = root.join("src/Example.java");
@@ -548,7 +947,27 @@ mod reform_tests {
         std::fs::remove_file(&extra).unwrap();
         assert_eq!(edited, project_fingerprint(&root, &[]).unwrap());
         assert_ne!(edited, project_fingerprint(&root, &["src".into()]).unwrap());
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "class Example { int x; }");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "class Example { int x; }"
+        );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn decodes_latin1_windows_1252_legacy_sources_without_dropping_file() {
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let file = std::env::temp_dir().join(format!("grapho-latin1-{suffix}.java"));
+        // Invalid UTF-8 bytes: "Operação" in ISO-8859-1 / Windows-1252 (0xE7 = ç, 0xE3 = ã)
+        let latin1_bytes = b"class Legado { /* Opera\xE7\xE3o */ void calcular() {} }";
+        std::fs::write(&file, latin1_bytes).unwrap();
+        let decoded = read_source_resilient(&file).unwrap();
+        assert!(decoded.used_fallback);
+        assert_eq!(decoded.encoding, "windows-1252");
+        assert!(decoded.text.contains("Operação"));
+        std::fs::remove_file(&file).unwrap();
     }
 }
