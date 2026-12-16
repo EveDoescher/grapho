@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
 const JAVA_KEYWORDS = new Set([
@@ -46,7 +46,7 @@ const JAVA_KEYWORDS = new Set([
   "char", "record", "sealed", "permits", "yield", "var", "instanceof", "synchronized", "volatile", "transient", "abstract", "native", "assert",
 ]);
 
-function highlightJavaLine(line: string, state: { blockComment: boolean; textBlock: boolean }): ReactNode[] {
+function highlightJavaLine(line: string, state: { blockComment: boolean; textBlock: boolean }, parameters: Set<string>): ReactNode[] {
   const tokens: ReactNode[] = [];
   let i = 0;
   let key = 0;
@@ -147,15 +147,21 @@ function highlightJavaLine(line: string, state: { blockComment: boolean; textBlo
             {word}
           </span>
         );
+      } else if (/^[A-Z]/.test(word)) {
+        tokens.push(
+          <span key={key++} style={{ color: "var(--c-sky)" }}>
+            {word}
+          </span>
+        );
       } else if (nextNonSpace) {
         tokens.push(
           <span key={key++} style={{ color: "var(--c-amber)" }}>
             {word}
           </span>
         );
-      } else if (/^[A-Z]/.test(word)) {
+      } else if (parameters.has(word)) {
         tokens.push(
-          <span key={key++} style={{ color: "var(--c-sky)" }}>
+          <span key={key++} style={{ color: "var(--c-orchid)" }}>
             {word}
           </span>
         );
@@ -193,29 +199,38 @@ export function CodeViewer({
   snippet,
   highlightStart,
   highlightEnd,
+  parameterNames = [],
 }: {
   snippet: string;
   highlightStart?: number;
   highlightEnd?: number;
+  parameterNames?: string[];
 }) {
   const codeFontSize = useWorkspaceStore(s => s.codeFontSize);
   const codeWrap = useWorkspaceStore(s => s.codeWrap);
+  const highlightedLine = useRef<HTMLDivElement>(null);
+  const parameterKey = parameterNames.join("\u0000");
   const rows = useMemo(() => {
   const state = { blockComment: false, textBlock: false };
+  const parameters = new Set(parameterKey ? parameterKey.split("\u0000") : []);
   return snippet.split("\n").map((raw, idx) => {
     const match = raw.match(/^\s*(\d+)\s*\|\s?(.*)$/);
     if (match) {
       return {
         lineNum: Number.parseInt(match[1], 10),
-        code: highlightJavaLine(match[2], state),
+        code: highlightJavaLine(match[2], state, parameters),
       };
     }
     return {
       lineNum: idx + 1,
-      code: highlightJavaLine(raw, state),
+      code: highlightJavaLine(raw, state, parameters),
     };
   });
-  }, [snippet]);
+  }, [snippet, parameterKey]);
+
+  useEffect(() => {
+    highlightedLine.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [snippet, highlightStart]);
 
   return (
     <div
@@ -232,6 +247,7 @@ export function CodeViewer({
           return (
             <div
               key={row.lineNum}
+              ref={row.lineNum === highlightStart ? highlightedLine : undefined}
               className="flex px-3"
               style={{
                 background: isHighlighted ? "var(--select)" : "transparent",

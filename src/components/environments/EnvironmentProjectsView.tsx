@@ -9,7 +9,7 @@ export function EnvironmentProjectsView() {
   const rescanProject = useWorkspaceStore((s) => s.rescanProject);
   const removeProject = useWorkspaceStore((s) => s.removeProject);
   const setActiveTab = useWorkspaceStore((s) => s.setActiveTab);
-  const setFilterProjectId = useWorkspaceStore((s) => s.setFilterProjectId);
+  const openProject = useWorkspaceStore((s) => s.openProject);
 
   if (!snapshot) return null;
   const { environment, projects, projectLinks } = snapshot;
@@ -88,8 +88,7 @@ export function EnvironmentProjectsView() {
                     type="button"
                     className="btn"
                     onClick={() => {
-                      setFilterProjectId(p.id);
-                      setActiveTab("systems");
+                      openProject(p.id);
                     }}
                   >
                     Inspecionar

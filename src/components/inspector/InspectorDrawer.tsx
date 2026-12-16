@@ -20,6 +20,7 @@ import {
   listEntryPoints,
   resolveCallTarget,
   possibleDispatchTargets,
+  parseParam,
 } from "../../lib/flowModel";
 import { PayloadStudioPanel } from "../payload-studio/PayloadStudioPanel";
 import { CodeViewer } from "../shared/CodeViewer";
@@ -67,6 +68,10 @@ export function InspectorDrawer({ width }: { width: number }) {
     : null;
   const activeMethod =
     sym?.methods.find((m) => m.name === selectedMethodName) ?? null;
+  const symbolIndex = useMemo(() => snapshot ? indexSymbols(snapshot) : null, [snapshot]);
+  const ownEntries = useMemo(() => snapshot && sym && symbolIndex
+    ? listEntryPoints(snapshot, symbolIndex).filter(ep => ep.symbol.id === sym.id && (!activeMethod || ep.method.id === activeMethod.id))
+    : [], [snapshot, sym, symbolIndex, activeMethod]);
 
   const [source, setSource] = useState("");
   const [sourceError, setSourceError] = useState<string | null>(null);
@@ -74,16 +79,15 @@ export function InspectorDrawer({ width }: { width: number }) {
   const [sourceScope, setSourceScope] = useState<"method" | "class">("method");
 
   const { callers, dependencies, relatedEndpoints } = useMemo(() => {
-    if (!snapshot || !sym) {
+    if (!snapshot || !sym || !symbolIndex) {
       return { callers: [], dependencies: [], relatedEndpoints: [] };
     }
-    const idx = indexSymbols(snapshot);
     return {
-      callers: getSymbolCallers(snapshot, idx, sym.id),
-      dependencies: getSymbolDependencies(snapshot, idx, sym.id),
-      relatedEndpoints: getEndpointsUsingSymbol(snapshot, idx, sym.id),
+      callers: getSymbolCallers(snapshot, symbolIndex, sym.id),
+      dependencies: getSymbolDependencies(snapshot, symbolIndex, sym.id),
+      relatedEndpoints: getEndpointsUsingSymbol(snapshot, symbolIndex, sym.id),
     };
-  }, [snapshot, sym]);
+  }, [snapshot, sym, symbolIndex]);
 
   useEffect(() => {
     let cancelled = false;
@@ -288,9 +292,8 @@ export function InspectorDrawer({ width }: { width: number }) {
                   <details open><summary className="cursor-pointer text-[12px] font-semibold text-ink">Chamadas no código ({activeMethod.calls.length})</summary>
                     {activeMethod.calls.length === 0 && <p className="text-[11px] text-ink-2">Nenhuma chamada extraída neste método.</p>}
                     {activeMethod.calls.map((call, i) => {
-                      const idx = snapshot ? indexSymbols(snapshot) : null;
-                      const target = snapshot && idx ? resolveCallTarget(snapshot, idx, sym, activeMethod, call) : null;
-                      const candidates = snapshot && idx && !target ? possibleDispatchTargets(snapshot, idx, sym, activeMethod, call) : [];
+                      const target = snapshot && symbolIndex ? resolveCallTarget(snapshot, symbolIndex, sym, activeMethod, call) : null;
+                      const candidates = snapshot && symbolIndex && !target ? possibleDispatchTargets(snapshot, symbolIndex, sym, activeMethod, call) : [];
                       return <div key={i} className="border-b border-line py-2 text-[11px]">
                         <div className="break-all font-mono text-ink">{call.qualifier ? call.qualifier + "." : ""}{call.methodName}()</div>
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-ink-2"><span>L{call.line} · {target ? "Destino estático" : "Destino não confirmado"}</span>
@@ -303,7 +306,7 @@ export function InspectorDrawer({ width }: { width: number }) {
                     })}
                   </details>
                 </section>}
-                {snapshot && listEntryPoints(snapshot, indexSymbols(snapshot)).filter(ep => ep.symbol.id === sym.id && (!activeMethod || ep.method.id === activeMethod.id)).map(ep => <details key={ep.key} open className="border-b border-line pb-3">
+                {ownEntries.map(ep => <details key={ep.key} open className="border-b border-line pb-3">
                   <summary className="cursor-pointer break-all font-mono text-[12px] text-ink">{ep.title}</summary>
                   <div className="mt-2 space-y-2 text-[11px] text-ink-2">{[{label: "Requisição", symbol: ep.bodySymbol, type: ep.bodyParam?.type ?? "Sem corpo identificado"}, {label: "Resposta", symbol: ep.responseSymbol, type: ep.responseType}].map(contract => <div key={contract.label}>
                     <span>{contract.label}: </span><span className="break-all font-mono">{contract.type}</span>
@@ -419,7 +422,7 @@ export function InspectorDrawer({ width }: { width: number }) {
                 {allSqlTables.length > 0 && (
                   <section>
                     <div className="panel-title mb-2">
-                      Tabelas SQL acessadas ({allSqlTables.length})
+                      Tabelas referenciadas em SQL ({allSqlTables.length})
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {allSqlTables.map((t) => (
@@ -560,6 +563,7 @@ export function InspectorDrawer({ width }: { width: number }) {
                   snippet={source}
                   highlightStart={activeMethod?.startLine}
                   highlightEnd={activeMethod?.endLine}
+                  parameterNames={activeMethod?.parameters.map(parameter => parseParam(parameter).name).filter(Boolean)}
                 />
               </div>
             )}

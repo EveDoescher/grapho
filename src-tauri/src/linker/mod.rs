@@ -10,13 +10,16 @@ pub fn build_environment_edges(symbols: &[SymbolRecord]) -> Vec<EdgeRecord> {
             .push(sym);
     }
 
-    // Map Interface ID -> concrete Implementation IDs across ALL projects in the environment
-    let mut impls_by_interface_name: HashMap<&str, Vec<&SymbolRecord>> = HashMap::new();
+    // Match a declared interface in its own source context before linking implementations.
+    let mut impls_by_interface_id: HashMap<&str, Vec<&SymbolRecord>> = HashMap::new();
     for sym in symbols {
         if sym.kind == "Class" {
             for iface in &sym.implements {
-                let clean = iface.split('.').last().unwrap_or(iface.as_str());
-                impls_by_interface_name.entry(clean).or_default().push(sym);
+                if let Some(contract) = resolve_declared_type(sym, iface, &by_simple_name) {
+                    if contract.kind == "Interface" {
+                        impls_by_interface_id.entry(contract.id.as_str()).or_default().push(sym);
+                    }
+                }
             }
         }
     }
@@ -27,9 +30,8 @@ pub fn build_environment_edges(symbols: &[SymbolRecord]) -> Vec<EdgeRecord> {
     for sym in symbols {
         // 1. Interface -> Implementation
         for iface_name in &sym.implements {
-            let clean = iface_name.split('.').last().unwrap_or(iface_name.as_str());
-            if let Some(ifaces) = by_simple_name.get(clean) {
-                for iface_sym in ifaces {
+            if let Some(iface_sym) = resolve_declared_type(sym, iface_name, &by_simple_name) {
+                if iface_sym.kind == "Interface" {
                     if iface_sym.id != sym.id {
                         let key = (
                             iface_sym.id.clone(),
@@ -60,9 +62,10 @@ pub fn build_environment_edges(symbols: &[SymbolRecord]) -> Vec<EdgeRecord> {
 
             // Structural dependency edge
             let resolved_targets = resolve_concrete_targets(
+                sym,
                 base,
                 &by_simple_name,
-                &impls_by_interface_name,
+                &impls_by_interface_id,
             );
             for target in resolved_targets {
                 if target.id != sym.id {
@@ -96,9 +99,10 @@ pub fn build_environment_edges(symbols: &[SymbolRecord]) -> Vec<EdgeRecord> {
 
                 if let Some(type_name) = candidate_type {
                     let targets = resolve_concrete_targets(
+                        sym,
                         type_name,
                         &by_simple_name,
-                        &impls_by_interface_name,
+                        &impls_by_interface_id,
                     );
                     for target_sym in targets {
                         if target_sym.id == sym.id && call.method_name == method.name {
@@ -138,8 +142,7 @@ pub fn build_environment_edges(symbols: &[SymbolRecord]) -> Vec<EdgeRecord> {
             // 3. Thrown exception edges
             for thr in &method.throws {
                 let clean_exc = thr.exception_type.split('.').last().unwrap_or(&thr.exception_type);
-                if let Some(exc_syms) = by_simple_name.get(clean_exc) {
-                    for exc_sym in exc_syms {
+                if let Some(exc_sym) = resolve_declared_type(sym, &thr.exception_type, &by_simple_name) {
                         let key = (
                             sym.id.clone(),
                             exc_sym.id.clone(),
@@ -156,7 +159,6 @@ pub fn build_environment_edges(symbols: &[SymbolRecord]) -> Vec<EdgeRecord> {
                                 label: thr.condition.clone().or_else(|| Some(clean_exc.to_string())),
                             });
                         }
-                    }
                 }
             }
         }
@@ -166,16 +168,35 @@ pub fn build_environment_edges(symbols: &[SymbolRecord]) -> Vec<EdgeRecord> {
 }
 
 fn resolve_concrete_targets<'a>(
+    owner: &SymbolRecord,
     type_name: &str,
     by_simple_name: &HashMap<&str, Vec<&'a SymbolRecord>>,
-    impls_by_interface_name: &HashMap<&str, Vec<&'a SymbolRecord>>,
+    impls_by_interface_id: &HashMap<&str, Vec<&'a SymbolRecord>>,
 ) -> Vec<&'a SymbolRecord> {
-    if let Some(impls) = impls_by_interface_name.get(type_name) {
-        if !impls.is_empty() {
-            return impls.clone();
-        }
+    let Some(declared) = resolve_declared_type(owner, type_name, by_simple_name) else { return Vec::new(); };
+    if let Some(impls) = impls_by_interface_id.get(declared.id.as_str()) { return impls.clone(); }
+    vec![declared]
+}
+
+fn resolve_declared_type<'a>(owner: &SymbolRecord, type_name: &str, by_simple_name: &HashMap<&str, Vec<&'a SymbolRecord>>) -> Option<&'a SymbolRecord> {
+    let type_name = type_name.trim();
+    let simple = type_name.rsplit('.').next()?;
+    let candidates = by_simple_name.get(simple)?;
+    let qualified = if type_name.contains('.') {
+        Some(type_name.to_string())
+    } else {
+        let matches: Vec<_> = owner.imports.iter().filter(|name| name.rsplit('.').next() == Some(simple)).collect();
+        if matches.len() > 1 { return None; }
+        matches.first().map(|name| (*name).clone())
+    };
+    if let Some(qualified) = qualified {
+        let exact: Vec<_> = candidates.iter().copied().filter(|s| format!("{}.{}", s.package_name, s.name) == qualified).collect();
+        return match exact.as_slice() { [only] => Some(*only), _ => None };
     }
-    by_simple_name.get(type_name).cloned().unwrap_or_default()
+    let same_package: Vec<_> = candidates.iter().copied().filter(|s| s.package_name == owner.package_name && s.project_id == owner.project_id).collect();
+    if let [only] = same_package.as_slice() { return Some(*only); }
+    if !same_package.is_empty() { return None; }
+    match candidates.as_slice() { [only] => Some(*only), _ => None }
 }
 
 pub fn compute_project_links(
@@ -330,9 +351,32 @@ fn extract_base_type(raw_type: &str) -> &str {
             return inner.split(',').last().unwrap_or(inner).trim();
         }
     }
-    trimmed
-        .trim_end_matches("[]")
-        .split('.')
-        .last()
-        .unwrap_or(trimmed)
+    trimmed.trim_end_matches("[]")
+}
+
+#[cfg(test)]
+mod reform_tests {
+    use super::*;
+
+    fn symbol(id: &str, package: &str, name: &str, kind: &str) -> SymbolRecord {
+        SymbolRecord { id: id.into(), project_id: 1, project_name: "test".into(),
+            package_name: package.into(), name: name.into(), kind: kind.into(), stereotype: "CLASS".into(),
+            superclass: None, implements: vec![], imports: vec![], file_path: String::new(),
+            start_line: 1, end_line: 1, fields: vec![], methods: vec![] }
+    }
+
+    #[test]
+    fn implementation_links_respect_imported_package_and_skip_ambiguity() {
+        let a = symbol("a.Port", "a", "Port", "Interface");
+        let b = symbol("b.Port", "b", "Port", "Interface");
+        let mut implementation = symbol("impl.Worker", "impl", "Worker", "Class");
+        implementation.implements.push("Port".into());
+        implementation.imports.push("a.Port".into());
+        let edges = build_environment_edges(&[a.clone(), b.clone(), implementation.clone()]);
+        assert!(edges.iter().any(|e| e.edge_kind == "IMPLEMENTS" && e.source_id == a.id && e.target_id == implementation.id));
+        assert!(!edges.iter().any(|e| e.edge_kind == "IMPLEMENTS" && e.source_id == b.id));
+        implementation.imports.clear();
+        let ambiguous = build_environment_edges(&[a, b, implementation]);
+        assert!(!ambiguous.iter().any(|e| e.edge_kind == "IMPLEMENTS"));
+    }
 }

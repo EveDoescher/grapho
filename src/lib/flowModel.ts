@@ -14,18 +14,34 @@ import type {
 export interface SymbolIndex {
   byId: Map<string, SymbolRecord>;
   byName: Map<string, SymbolRecord[]>;
+  callsByMethod: Map<string, EdgeRecord[]>;
+  implementationsByInterface: Map<string, string[]>;
 }
 
 export function indexSymbols(snapshot: EnvironmentSnapshot): SymbolIndex {
   const byId = new Map<string, SymbolRecord>();
   const byName = new Map<string, SymbolRecord[]>();
+  const callsByMethod = new Map<string, EdgeRecord[]>();
+  const implementationsByInterface = new Map<string, string[]>();
   for (const s of snapshot.symbols) {
     byId.set(s.id, s);
     const arr = byName.get(s.name) ?? [];
     arr.push(s);
     byName.set(s.name, arr);
   }
-  return { byId, byName };
+  for (const edge of snapshot.edges) {
+    if (edge.edgeKind === "CALLS" && edge.sourceMethod && edge.targetMethod) {
+      const key = `${edge.sourceId}#${edge.sourceMethod}->${edge.targetMethod}`;
+      const list = callsByMethod.get(key) ?? [];
+      list.push(edge);
+      callsByMethod.set(key, list);
+    } else if (edge.edgeKind === "IMPLEMENTS") {
+      const list = implementationsByInterface.get(edge.sourceId) ?? [];
+      list.push(edge.targetId);
+      implementationsByInterface.set(edge.sourceId, list);
+    }
+  }
+  return { byId, byName, callsByMethod, implementationsByInterface };
 }
 
 /** `List<ItemDTO>` -> `ItemDTO`, `a.b.Foo[]` -> `Foo`. */
@@ -46,6 +62,7 @@ export function resolveType(
   if (!found || found.length === 0) return null;
   const exact = found.filter(s => `${s.packageName}.${s.name}` === typeName.trim());
   if (exact.length === 1) return exact[0];
+  if (/^[\w$]+(?:\.[\w$]+)+$/.test(typeName.trim())) return null;
   const local = found.filter((s) => s.projectId === preferProjectId);
   return local.length === 1 ? local[0] : found.length === 1 ? found[0] : null;
 }
@@ -228,14 +245,6 @@ export function buildSequence(
     null;
   if (!rootMethod) return { ...empty, rootSymbol: root };
 
-  const callIndex = new Map<string, EdgeRecord[]>();
-  for (const e of snapshot.edges) {
-    if (e.edgeKind === "CALLS" && e.sourceMethod && e.targetMethod) {
-      const k = `${e.sourceId}#${e.sourceMethod}->${e.targetMethod}`;
-      callIndex.set(k, [...(callIndex.get(k) ?? []), e]);
-    }
-  }
-
   const participants = new Map<string, SeqParticipant>();
   const steps: Omit<SeqStep, "n">[] = [];
   let truncated = false;
@@ -306,14 +315,16 @@ export function buildSequence(
       | { line: number; t: "throw"; thr: MethodSummary["throws"][number] }
       | { line: number; t: "sql"; table: string };
 
-    const items: Item[] = [
+    const sqlItems = method.sqlTables.map((table) => {
+      const match = method.sqlQueries?.find(q =>
+        q.text.match(/[\w.$]+/g)?.some(token => token.toLowerCase() === table.toLowerCase())
+      );
+      return { line: match?.line ?? Number.MAX_SAFE_INTEGER, t: "sql" as const, table, located: !!match };
+    });
+    const items: (Item & { located?: boolean })[] = [
       ...method.calls.map((call) => ({ line: call.line, t: "call" as const, call })),
       ...method.throws.map((thr) => ({ line: thr.line, t: "throw" as const, thr })),
-      ...method.sqlTables.map((table) => ({
-        line: method.endLine,
-        t: "sql" as const,
-        table,
-      })),
+      ...sqlItems,
     ].sort((a, b) => a.line - b.line);
 
     for (const item of items) {
@@ -323,9 +334,9 @@ export function buildSequence(
       }
 
       if (item.t === "call") {
-        const edge = resolveCallTarget(snapshot, idx, sym, method, item.call, callIndex.get(`${sym.id}#${method.name}->${item.call.methodName}`) ?? []);
+        const edge = resolveCallTarget(snapshot, idx, sym, method, item.call);
         if (!edge) {
-          steps.push({from: sym.id, to: sym.id, kind: "call", label: item.call.methodName + "() · destino não confirmado", detail: "Chamada no código; resolução estática incompleta", symbolId: sym.id, methodName: method.name});
+          steps.push({from: sym.id, to: sym.id, kind: "call", label: `${item.call.qualifier ? item.call.qualifier + "." : ""}${item.call.methodName}() · destino não confirmado`, detail: item.call.arguments?.join(", ") || "Chamada no código; destino não resolvido", condition: item.call.condition ?? undefined, symbolId: sym.id, methodName: method.name});
           continue;
         }
         const target = idx.byId.get(edge.targetId);
@@ -351,7 +362,7 @@ export function buildSequence(
       } else if (item.t === "throw") {
         steps.push({
           from: sym.id,
-          to: "actor",
+          to: sym.id,
           kind: "error",
           label: `lanca ${item.thr.exceptionType}`,
           condition: item.thr.condition ?? undefined,
@@ -363,7 +374,8 @@ export function buildSequence(
           from: sym.id,
           to: ensureTable(item.table),
           kind: "sql",
-          label: "acessa tabela",
+          label: "referência SQL",
+          detail: item.located ? `Literal na linha ${item.line}; execução não verificada` : "Posição da referência não identificada",
           symbolId: sym.id,
           methodName: method.name,
         });
@@ -378,7 +390,7 @@ export function buildSequence(
     from: root.id,
     to: "actor",
     kind: "return",
-    label: ret && ret !== "void" ? `retorna ${simpleType(ret)}` : "conclui",
+    label: ret && ret !== "void" ? `retorno declarado: ${simpleType(ret)}` : "retorno declarado: void",
   });
 
   const order = (p: SeqParticipant) =>
@@ -549,7 +561,8 @@ export function buildFlowTree(
     root.methods[0] ??
     null;
 
-  const callEdges = snapshot.edges.filter((e) => e.edgeKind === "CALLS");
+  let nodeCount = 0;
+  const maxNodes = 100;
 
   const buildNode = (
     sym: SymbolRecord,
@@ -561,6 +574,7 @@ export function buildFlowTree(
     path: string,
     callSite?: MethodSummary["calls"][number]
   ): FlowTreeNode => {
+    nodeCount += 1;
     const nodeId = path;
     const unresolvedCalls: MethodSummary["calls"] = [];
     let limited = depth >= 4 && !!method?.calls.length;
@@ -569,10 +583,23 @@ export function buildFlowTree(
     if (depth < 4 && method) {
       const relevantCalls = method.calls;
       for (const [callIndex, call] of relevantCalls.entries()) {
-        const edge = resolveCallTarget(snapshot, idx, sym, method, call, callEdges);
-        if (!edge) { unresolvedCalls.push(call); continue; }
+        const edge = resolveCallTarget(snapshot, idx, sym, method, call);
+        if (!edge) {
+          unresolvedCalls.push(call);
+          const candidates = possibleDispatchTargets(snapshot, idx, sym, method, call);
+          for (const candidate of candidates) {
+            if (nodeCount >= maxNodes) { limited = true; break; }
+            const candidateMethod = candidate.methods.find(m => m.name === call.methodName) ?? null;
+            const key = `${candidate.id}#${call.methodName}`;
+            if (stack.has(key)) { limited = true; continue; }
+            children.push(buildNode(candidate, candidateMethod, call.argLiterals[0], false,
+              depth + 1, new Set(stack).add(key), `${path}/${call.line}:${callIndex}:${candidate.id}`, call));
+          }
+          continue;
+        }
         const target = idx.byId.get(edge.targetId);
         if (!target) continue;
+        if (nodeCount >= maxNodes) { limited = true; continue; }
         const tMethod = target.methods.find((m) => m.name === call.methodName) ?? null;
         const key = `${target.id}#${call.methodName}`;
         if (stack.has(key)) { limited = true; continue; }
@@ -582,7 +609,7 @@ export function buildFlowTree(
             target,
             tMethod,
             call.argLiterals[0],
-            true,
+            confirmed,
             depth + 1,
             nextStack,
             `${path}/${call.line}:${callIndex}:${target.id}`,
@@ -621,8 +648,8 @@ export function buildFlowTree(
 
 /** Resolve only a unique declared receiver; interface dispatch remains uncertain. */
 export function resolveCallTarget(
-  snapshot: EnvironmentSnapshot, idx: SymbolIndex, owner: SymbolRecord,
-  method: MethodSummary, call: MethodSummary["calls"][number], candidates = snapshot.edges
+  _snapshot: EnvironmentSnapshot, idx: SymbolIndex, owner: SymbolRecord,
+  method: MethodSummary, call: MethodSummary["calls"][number], candidates = idx.callsByMethod.get(`${owner.id}#${method.name}->${call.methodName}`) ?? []
 ): EdgeRecord | null {
   const qualifier = call.qualifier?.replace(/^this\./, "");
   const declaredType = !qualifier || qualifier === "this" ? owner.name
@@ -640,7 +667,7 @@ export function resolveCallTarget(
 
 /** Candidates for an interface receiver are possible dispatch targets, never observed calls. */
 export function possibleDispatchTargets(
-  snapshot: EnvironmentSnapshot, idx: SymbolIndex, owner: SymbolRecord,
+  _snapshot: EnvironmentSnapshot, idx: SymbolIndex, owner: SymbolRecord,
   method: MethodSummary, call: MethodSummary["calls"][number]
 ): SymbolRecord[] {
   const qualifier = call.qualifier?.replace(/^this\./, "");
@@ -650,13 +677,10 @@ export function possibleDispatchTargets(
   if (!type) return [];
   const contract = resolveType(idx, type, owner.projectId);
   if (!contract || contract.kind.toLowerCase() !== "interface") return [];
-  const implementationIds = new Set(snapshot.edges.filter(e =>
-    e.edgeKind === "IMPLEMENTS" && e.sourceId === contract.id
-  ).map(e => e.targetId));
+  const implementationIds = new Set(idx.implementationsByInterface.get(contract.id) ?? []);
   return [...implementationIds].map(id => idx.byId.get(id)).filter((candidate): candidate is SymbolRecord =>
     !!candidate && candidate.methods.filter(m => m.name === call.methodName).length === 1
-    && snapshot.edges.some(e => e.edgeKind === "CALLS" && e.sourceId === owner.id
-      && e.sourceMethod === method.name && e.targetMethod === call.methodName && e.targetId === candidate.id)
+    && (idx.callsByMethod.get(`${owner.id}#${method.name}->${call.methodName}`) ?? []).some(e => e.targetId === candidate.id)
   );
 }
 

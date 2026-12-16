@@ -340,10 +340,10 @@ const FlowOperationNode = memo(function FlowOperationNode({
           title={
             data.confirmed
               ? "Destino declarado resolvido estaticamente; execução não observada"
-              : "Ligacao estrutural inferida por injecao de tipo/interface"
+              : "Caminho possível: despacho por interface não confirmado em execução"
           }
         >
-          {data.confirmed ? "Estático" : "Inferido"}
+          {data.confirmed ? "Estático" : "Possível"}
         </span>
       </div>
 
@@ -447,6 +447,7 @@ interface FlowExternalData extends Record<string, unknown> {
   tech: "cics" | "soap";
   direction: FlowDirection;
   active: boolean;
+  confirmed: boolean;
   onOpenCode: () => void;
 }
 
@@ -500,6 +501,7 @@ const FlowExternalNode = memo(function FlowExternalNode({
         <div className="break-words text-[13px] font-semibold text-ink">
           {data.className}
         </div>
+        {!data.confirmed && <div className="text-[11px] font-semibold" style={{color: "var(--c-amber)"}}>Caminho possível · despacho não confirmado</div>}
         <div className="rounded-xl border border-line bg-field px-3 py-2 font-mono text-[11.5px] text-ink">
           <span className="break-words">{data.methodSignature}</span>
         </div>
@@ -689,7 +691,7 @@ const FlowOutcomeNode = memo(function FlowOutcomeNode({
         )}
         <div className="min-w-0">
           <div className="font-mono text-[10px] font-bold uppercase tracking-wider" style={{ color: c }}>
-            {isReturn ? "Resposta do Fluxo" : "Excecao / Interrupcao"}
+            {isReturn ? "Retorno declarado" : "Exceção identificada"}
           </div>
           <div className="break-words font-mono text-[12.5px] font-semibold text-ink">
             {data.title}
@@ -757,10 +759,15 @@ function VectorSequenceDiagram({
   const headerY = 24;
   const headerH = 72;
   const startY = headerY + headerH + 38;
-  const rowH = 64;
+  const rowHeights = sequence.steps.map(step => Math.max(104,
+    48 + [step.label, step.condition, step.detail].filter(Boolean)
+      .reduce((height, text) => height + Math.max(1, Math.ceil(text!.length / 32)) * 16, 0)));
+  const rowOffsets: number[] = [];
+  let offset = startY;
+  for (const height of rowHeights) { rowOffsets.push(offset); offset += height; }
 
   const width = Math.max(780, padX * 2 + sequence.participants.length * colW);
-  const height = startY + sequence.steps.length * rowH + 56;
+  const height = offset + 56;
 
   const colIndex = new Map<string, number>();
   sequence.participants.forEach((p, idx) => colIndex.set(p.id, idx));
@@ -768,11 +775,12 @@ function VectorSequenceDiagram({
 
   return (
     <div className="h-full w-full overflow-auto bg-bed/40 p-5">
+      {sequence.truncated && <p role="status" className="m-0 mb-3 rounded-lg border border-line bg-field p-3 text-[12px] text-ink-2">A sequência foi limitada por profundidade, ciclo ou quantidade de etapas. Abra uma chamada específica para investigar o restante.</p>}
       <svg
         width={width}
         height={height}
         className="mx-auto block select-none"
-        role="img"
+        role="group"
         aria-label="Diagrama de sequencia estatico do fluxo"
       >
         <defs>
@@ -883,7 +891,7 @@ function VectorSequenceDiagram({
 
         {/* Steps */}
         {sequence.steps.map((step, i) => {
-          const y = startY + i * rowH;
+          const y = rowOffsets[i];
           const x1 = centerX(step.from);
           const x2 = centerX(step.to);
           const isSelf = x1 === x2;
@@ -913,7 +921,11 @@ function VectorSequenceDiagram({
             <g
               key={step.n}
               className="cursor-pointer"
+              role="button"
+              tabIndex={0}
+              aria-label={`Etapa ${step.n}: ${step.label}${step.detail ? `. ${step.detail}` : ""}${step.condition ? `. Condição: ${step.condition}` : ""}`}
               onClick={() => onPickStep(i, step.symbolId, step.methodName)}
+              onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onPickStep(i, step.symbolId, step.methodName); } }}
             >
               {isActive && (
                 <rect
@@ -924,18 +936,6 @@ function VectorSequenceDiagram({
                   rx={10}
                   fill="var(--select)"
                 />
-              )}
-
-              {step.condition && (
-                <text
-                  x={Math.min(x1, x2) + 8}
-                  y={y - 11}
-                  fontSize="10"
-                  fill="var(--c-amber)"
-                  fontFamily="var(--font-mono)"
-                >
-                  [se {step.condition}]
-                </text>
               )}
 
               {isSelf ? (
@@ -961,34 +961,13 @@ function VectorSequenceDiagram({
                 />
               )}
 
-              {(() => {
-                const pillText = `#${step.n} ${step.label}`;
-                const pillW = Math.max(176, pillText.length * 7.2 + 24);
-                return (
-                  <>
-                    <rect
-                      x={midX - pillW / 2}
-                      y={y - 18}
-                      width={pillW}
-                      height={19}
-                      rx={5}
-                      fill="var(--island-solid)"
-                      stroke="var(--line)"
-                    />
-                    <text
-                      x={midX}
-                      y={y - 5}
-                      textAnchor="middle"
-                      fontSize="11"
-                      fontWeight="600"
-                      fill="var(--ink)"
-                      fontFamily="var(--font-mono)"
-                    >
-                      {pillText}
-                    </text>
-                  </>
-                );
-              })()}
+              <foreignObject x={Math.max(8, Math.min(width - 288, midX - 140))} y={y + 16} width={280} height={rowHeights[i] - 18}>
+                <div className="rounded-md border border-line bg-island-solid px-2 py-1 font-mono text-[10.5px] leading-snug text-ink">
+                  <div className="break-all font-semibold">#{step.n} {step.label}</div>
+                  {step.condition && <div className="break-all" style={{color: "var(--c-amber)"}}>se {step.condition}</div>}
+                  {step.detail && <div className="break-all text-ink-2">{step.detail}</div>}
+                </div>
+              </foreignObject>
             </g>
           );
         })}
@@ -1232,6 +1211,7 @@ function FlowchartCanvasInner({
             tech: "cics",
             direction,
             active: isActiveStep,
+            confirmed: tNode.confirmed,
             onOpenCode: () => openCodeFor(sym.id, m?.name ?? null),
           },
         });
@@ -1385,7 +1365,7 @@ function FlowchartCanvasInner({
       if (!isCollapsed) {
         for (const child of tNode.children) {
           const childCallLabel = child.method
-            ? `${child.method.name}(${child.arguments?.join(", ") ?? ""})`
+            ? `${child.confirmed ? "" : "possível: "}${child.method.name}(${child.arguments?.join(", ") ?? ""})`
             : child.symbol.name;
           traverse(child, canvasId, childCallLabel);
         }
@@ -1418,7 +1398,7 @@ function FlowchartCanvasInner({
         variant: "return",
         title: returnType === "void" ? "Retorno declarado: void" : simpleType(returnType),
         subtitle: responseSymbol
-          ? `Contrato de saida com ${respFields.length} campo(s)`
+          ? `Tipo de retorno associado a ${respFields.length} campo(s); execução não verificada`
           : "Tipo declarado; resultado em execução não verificado",
         fields: respFields,
         direction,
@@ -1430,7 +1410,7 @@ function FlowchartCanvasInner({
         rootCanvasId,
         outId,
         jade,
-        returnType !== "void" ? `retorna ${simpleType(returnType)}` : "conclui"
+        returnType !== "void" ? `retorno declarado: ${simpleType(returnType)}` : "retorno declarado: void"
       )
     );
 
@@ -1901,7 +1881,7 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
         <div className="max-h-44 space-y-2 overflow-auto py-2">
           <p className="m-0">A sequência segue a ordem das chamadas no código. Condições, despacho por interface e retornos em tempo de execução podem alterar esse caminho.</p>
           {(() => { const items: FlowTreeNode[] = []; const visit = (n: FlowTreeNode) => {items.push(n); n.children.forEach(visit);}; visit(rootTree); return items.map(n => <div key={n.id}>
-            {n.limited && <p className="m-0">{n.symbol.name}.{n.method?.name}: expansão interrompida por ciclo ou limite de profundidade.</p>}
+            {n.limited && <p className="m-0">{n.symbol.name}.{n.method?.name}: expansão interrompida por ciclo ou limite de profundidade ou quantidade de etapas.</p>}
             {n.unresolvedCalls.map((call, i) => <button key={i} className="row block w-full break-all px-2 py-1 text-left font-mono" onClick={() => inspectSymbol(n.symbol.id, n.method?.name)}>{n.symbol.name} · L{call.line} · {call.qualifier ? call.qualifier + "." : ""}{call.methodName}() — destino não confirmado</button>)}
           </div>); })()}
         </div>

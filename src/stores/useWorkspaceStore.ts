@@ -36,12 +36,25 @@ export interface NavEntry {
   inspectorTab?: InspectorTab;
 }
 
+export interface RecentProject {
+  projectId: number;
+  environmentId: number;
+  name: string;
+  environmentName: string;
+  rootPath: string;
+  language: string;
+  openedAt: number;
+}
+
 function readPreference<T>(key: string, fallback: T): T {
   try { const value = JSON.parse(localStorage.getItem(key) ?? "null"); return typeof value === typeof fallback && value !== null ? value : fallback; } catch { return fallback; }
 }
 function persistPreference(key: string, value: unknown) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* local storage unavailable */ } }
 
 interface WorkspaceState {
+  recentProjects: RecentProject[];
+  openProject: (projectId: number) => void;
+  openRecentProject: (environmentId: number, projectId: number) => Promise<void>;
   excludedDirectories: string;
   setExcludedDirectories: (value: string) => void;
   codeFontSize: number;
@@ -156,6 +169,38 @@ function pickInitialSymbolAndMethod(snapshot: EnvironmentSnapshot): {
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
+  recentProjects: (() => {
+    const value = readPreference<unknown>("grapho-recent-projects", []);
+    return Array.isArray(value) ? value.filter((p): p is RecentProject =>
+      p && typeof p.projectId === "number" && typeof p.environmentId === "number" && typeof p.name === "string"
+      && typeof p.environmentName === "string" && typeof p.rootPath === "string" && typeof p.language === "string"
+      && typeof p.openedAt === "number").slice(0, 20) : [];
+  })(),
+  openProject: (projectId) => {
+    const state = get();
+    const snapshot = state.activeSnapshot;
+    const project = snapshot?.projects.find(p => p.id === projectId);
+    if (!snapshot || !project) return;
+    const recent: RecentProject = { projectId, environmentId: snapshot.environment.id,
+      name: project.name, environmentName: snapshot.environment.name, rootPath: project.rootPath,
+      language: project.primaryLanguage, openedAt: Date.now() };
+    const recentProjects = [recent, ...state.recentProjects.filter(p => p.projectId !== projectId || p.environmentId !== recent.environmentId)].slice(0, 20);
+    persistPreference("grapho-recent-projects", recentProjects);
+    set({ recentProjects });
+    get().setFilterProjectId(projectId);
+    get().setActiveTab("systems");
+  },
+  openRecentProject: async (environmentId, projectId) => {
+    await get().openEnvironment(environmentId);
+    if (get().activeSnapshot?.environment.id !== environmentId) return;
+    if (!get().activeSnapshot?.projects.some(p => p.id === projectId)) {
+      const recentProjects = get().recentProjects.filter(p => p.environmentId !== environmentId || p.projectId !== projectId);
+      persistPreference("grapho-recent-projects", recentProjects);
+      set({ recentProjects, errorMessage: "Este projeto não está mais vinculado ao ambiente." });
+      return;
+    }
+    get().openProject(projectId);
+  },
   excludedDirectories: readPreference("grapho-excluded-directories", ""),
   setExcludedDirectories: (excludedDirectories) => { persistPreference("grapho-excluded-directories", excludedDirectories); set({ excludedDirectories }); },
   codeFontSize: Math.max(10, Math.min(20, readPreference("grapho-code-size", 12))),
@@ -296,8 +341,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       await apiDeleteEnvironment(envId);
       const environments = await apiListEnvironments();
       const current = get().activeSnapshot;
+      const recentProjects = get().recentProjects.filter(p => p.environmentId !== envId);
+      persistPreference("grapho-recent-projects", recentProjects);
       set({
         environments,
+        recentProjects,
         activeSnapshot: current?.environment.id === envId ? null : current,
       });
     } catch (err) {
@@ -412,6 +460,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     try {
       set({ isIndexing: true, errorMessage: null });
       const snapshot = await apiRemoveProject(projectId);
+      const recentProjects = get().recentProjects.filter(p => p.projectId !== projectId);
+      persistPreference("grapho-recent-projects", recentProjects);
+      set({ recentProjects });
       const environments = await apiListEnvironments();
       if (snapshot) {
         const initial = pickInitialSymbolAndMethod(snapshot);

@@ -822,21 +822,40 @@ const EDGE_LEGEND: { kind: EdgeKindFilter; label: string; color: string }[] = [
   { kind: "THROWS", label: "Excecoes", color: "rose" },
 ];
 
+interface SavedClassView {
+  direction: DiagramDirection;
+  showFields: boolean;
+  showMethods: boolean;
+  showSignatures: boolean;
+  activeEdgeKinds: EdgeKindFilter[];
+  expandedNodeIds: string[];
+  expandedMemberIds: string[];
+}
+const savedClassViews = new Map<string, SavedClassView>();
+
 export function ClassAnatomyView() {
+  const environmentId = useWorkspaceStore(s => s.activeSnapshot?.environment.id);
+  const symbolId = useWorkspaceStore(s => s.selectedSymbolId);
+  const viewKey = JSON.stringify([environmentId, symbolId]);
+  return <ClassAnatomyViewInner key={viewKey} viewKey={viewKey} />;
+}
+
+function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
   const snapshot = useWorkspaceStore((s) => s.activeSnapshot);
   const selectedSymbolId = useWorkspaceStore((s) => s.selectedSymbolId);
   const selectSymbol = useWorkspaceStore((s) => s.selectSymbol);
   const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
 
-  const [direction, setDirection] = useState<DiagramDirection>("RIGHT");
-  const [showFields, setShowFields] = useState(true);
-  const [showMethods, setShowMethods] = useState(true);
-  const [showSignatures, setShowSignatures] = useState(true);
+  const saved = savedClassViews.get(viewKey);
+  const [direction, setDirection] = useState<DiagramDirection>(saved?.direction ?? "RIGHT");
+  const [showFields, setShowFields] = useState(saved?.showFields ?? true);
+  const [showMethods, setShowMethods] = useState(saved?.showMethods ?? true);
+  const [showSignatures, setShowSignatures] = useState(saved?.showSignatures ?? true);
   const [activeEdgeKinds, setActiveEdgeKinds] = useState<Set<EdgeKindFilter>>(
-    () => new Set<EdgeKindFilter>(["EXTENDS", "CALLS", "IMPLEMENTS", "DEPENDS_ON", "THROWS"])
+    () => new Set<EdgeKindFilter>(saved?.activeEdgeKinds ?? ["EXTENDS", "CALLS", "IMPLEMENTS", "DEPENDS_ON", "THROWS"])
   );
-  const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(new Set());
-  const [expandedMemberIds, setExpandedMemberIds] = useState<Set<string>>(new Set());
+  const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(() => new Set(saved?.expandedNodeIds));
+  const [expandedMemberIds, setExpandedMemberIds] = useState<Set<string>>(() => new Set(saved?.expandedMemberIds));
 
   const { focalSymbol, projectsById } = useMemo(() => {
     if (!snapshot) {
@@ -851,10 +870,11 @@ export function ClassAnatomyView() {
     return { focalSymbol: sym, projectsById: pMap };
   }, [snapshot, selectedSymbolId]);
 
-  // Reset progressive expansion when user changes the primary focal symbol
   useEffect(() => {
-    setExpandedNodeIds(new Set());
-  }, [focalSymbol?.id]);
+    savedClassViews.set(viewKey, { direction, showFields, showMethods, showSignatures,
+      activeEdgeKinds: [...activeEdgeKinds], expandedNodeIds: [...expandedNodeIds], expandedMemberIds: [...expandedMemberIds] });
+    if (savedClassViews.size > 50) savedClassViews.delete(savedClassViews.keys().next().value!);
+  }, [viewKey, direction, showFields, showMethods, showSignatures, activeEdgeKinds, expandedNodeIds, expandedMemberIds]);
 
   const toggleEdgeKind = (kind: EdgeKindFilter) => {
     setActiveEdgeKinds((prev) => {

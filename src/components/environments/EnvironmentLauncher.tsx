@@ -21,6 +21,8 @@ import { SettingsModal } from "../settings/SettingsModal";
 
 export function EnvironmentLauncher() {
   const recentEnvironments = useWorkspaceStore(s => s.recentEnvironments);
+  const recentProjects = useWorkspaceStore(s => s.recentProjects);
+  const openRecentProject = useWorkspaceStore(s => s.openRecentProject);
   const [onlyRecent, setOnlyRecent] = useState(false);
   const environments = useWorkspaceStore((s) => s.environments);
   const isLoading = useWorkspaceStore((s) => s.isLoading);
@@ -177,6 +179,27 @@ export function EnvironmentLauncher() {
         </div>
 
         <div className="flex-1 overflow-y-auto p-6">
+          {!onlyRecent && !filter.trim() && recentProjects.some(p => environments.some(e => e.id === p.environmentId)) && (
+            <section className="mb-6" aria-labelledby="recent-projects-title">
+              <div className="mb-2 flex items-baseline justify-between gap-3">
+                <h2 id="recent-projects-title" className="m-0 text-[13px] font-semibold text-ink">Projetos recentes</h2>
+                <span className="text-[11px] text-ink-3">Abre o ambiente e foca o projeto</span>
+              </div>
+              <ul className="m-0 list-none divide-y divide-line rounded-lg border border-line p-0">
+                {recentProjects.filter(p => environments.some(e => e.id === p.environmentId)).slice(0, 8).map(project => (
+                  <li key={`${project.environmentId}:${project.projectId}`}>
+                    <button type="button" disabled={isLoading} onClick={() => openRecentProject(project.environmentId, project.projectId)}
+                      className="row flex w-full items-center gap-3 px-3 py-2 text-left">
+                      <LanguageIcon language={project.language} size={22} />
+                      <span className="min-w-0 flex-1"><span className="block break-words text-[12px] font-semibold text-ink">{project.name}</span>
+                        <span className="block break-all font-mono text-[10.5px] text-ink-3">{project.environmentName} · {project.rootPath}</span></span>
+                      <ArrowRight size={14} className="shrink-0 text-ink-2" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {filtered.length === 0 ? (
             <div className="flex h-full min-h-[300px] flex-col items-center justify-center text-center">
               <EmptyEnvironmentsArt />
