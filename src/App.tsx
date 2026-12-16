@@ -209,7 +209,7 @@ export function App() {
 
           <div className="h-5 w-px bg-line" />
 
-          <nav className="flex h-full items-stretch overflow-x-auto" aria-label="Visões do projeto">
+          <nav className="workspace-navigation flex h-full items-stretch overflow-x-auto" aria-label="Visões do projeto">
             {tabs.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -238,7 +238,7 @@ export function App() {
           >
             <Search size={14} strokeWidth={1.8} className="text-ink-2" />
             <span className="hidden text-ink-2 sm:inline">Buscar</span>
-            <span className="chip !h-4 !px-1 !text-[9.5px]">Ctrl+K</span>
+            <span className="workspace-search-shortcut chip !h-4 !px-1 !text-[9.5px]">Ctrl+K</span>
           </button>
 
           <button
