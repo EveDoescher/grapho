@@ -67,7 +67,7 @@ function buildJsonObject(
     : sym.fields;
 
   for (const f of targetFields) {
-    const childSym = idx ? resolveType(idx, f.fieldType, sym.projectId) : null;
+    const childSym = idx ? resolveType(idx, f.fieldType, sym) : null;
     if (childSym && childSym.kind === "Enum") {
       obj[f.name] = childSym.fields[0]?.name ?? "OPCAO_PADRAO";
     } else if (childSym && childSym.fields.length > 0) {
@@ -112,7 +112,7 @@ function buildXmlInner(
   const lines: string[] = [];
 
   for (const f of targetFields) {
-    const childSym = idx ? resolveType(idx, f.fieldType, sym.projectId) : null;
+    const childSym = idx ? resolveType(idx, f.fieldType, sym) : null;
     if (childSym && childSym.kind === "Enum") {
       const enumVal = childSym.fields[0]?.name ?? "OPCAO_PADRAO";
       lines.push(`${indent}<${f.name}>${escapeXml(enumVal)}</${f.name}>`);
@@ -416,7 +416,7 @@ export function PayloadStudioPanel({
     <div className="flex h-full flex-col">
       <div className="border-b border-line px-3 py-3"><h3 className="m-0 text-[13px] font-semibold text-ink">Dados de teste</h3><p className="m-0 mt-1 text-[11px] leading-relaxed text-ink-2">Gere um exemplo, edite os dados e confira sua estrutura usando os campos identificados em {symbol.name}. Tudo acontece localmente.</p></div>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <div
             className="flex rounded-lg border border-line bg-field p-0.5"
             role="group"

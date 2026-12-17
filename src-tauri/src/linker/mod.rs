@@ -2,7 +2,7 @@ use crate::gir::{
     ConfigBeanBinding, EvidenceItem, EvidenceKind, RelationOccurrence, ResolutionState,
 };
 use crate::models::{
-    EdgeRecord, ExternalBoundary, MethodCallSite, MethodSummary, ProjectLink, ProjectRecord,
+    EdgeRecord, ExternalBoundary, MavenDependency, MethodCallSite, MethodSummary, ProjectLink, ProjectRecord,
     SymbolRecord,
 };
 use std::collections::{HashMap, HashSet};
@@ -32,6 +32,7 @@ struct ResolverContext<'a> {
     cobol_programs: HashMap<String, Vec<&'a SymbolRecord>>,
     cobol_copybooks: HashMap<String, Vec<&'a SymbolRecord>>,
     allowed_dep_projects: HashMap<i64, HashSet<i64>>,
+    confirmed_dep_projects: HashMap<i64, HashSet<i64>>,
     has_project_metadata: bool,
     beans_by_id: HashMap<&'a str, Vec<&'a ConfigBeanBinding>>,
     beans_by_owner_class: HashMap<String, Vec<&'a ConfigBeanBinding>>,
@@ -164,7 +165,18 @@ pub fn resolve_environment_graph(
     symbols: &[SymbolRecord],
     config_beans: &[ConfigBeanBinding],
 ) -> LinkerOutput {
+    resolve_environment_graph_cancellable(projects, symbols, config_beans, &|| false).expect("A resolução sem cancelamento deve concluir")
+}
+
+pub fn resolve_environment_graph_cancellable(
+    projects: &[ProjectRecord],
+    symbols: &[SymbolRecord],
+    config_beans: &[ConfigBeanBinding],
+    cancelled: &dyn Fn() -> bool,
+) -> Option<LinkerOutput> {
+    if cancelled() { return None; }
     let ctx = build_resolver_context(projects, symbols, config_beans);
+    if cancelled() { return None; }
     let mut collector = EdgeCollector::new();
     let mut occurrences: Vec<RelationOccurrence> = Vec::new();
     let mut coverage_by_project: HashMap<i64, CallResolutionStats> = HashMap::new();
@@ -180,6 +192,7 @@ pub fn resolve_environment_graph(
     let mut super_by_symbol_id: HashMap<&str, &SymbolRecord> = HashMap::new();
 
     for sym in symbols {
+        if cancelled() { return None; }
         if let Some(sup_raw) = &sym.superclass {
             if let TypeResolution::Resolved {
                 symbol: sup_sym,
@@ -234,6 +247,25 @@ pub fn resolve_environment_graph(
                         evidences: vec![ev],
                     });
                 }
+            } else if let TypeResolution::Ambiguous { candidates, rule } = resolve_type_in_context(sym, sup_raw, &ctx) {
+                let version_unverified = rule == "dependency_version_unverified";
+                occurrences.push(RelationOccurrence {
+                    id: next_occ_id(sym.project_id), project_id: sym.project_id,
+                    source_symbol_id: sym.id.clone(), source_callable_id: None, source_method: None,
+                    relation_kind: "EXTENDS".into(), expression: format!("extends {sup_raw}"), receiver: None,
+                    target_name: sup_raw.clone(), arity: None, file_path: sym.file_path.clone(),
+                    line: sym.start_line, column: sym.start_column.max(1),
+                    resolution_state: if version_unverified { ResolutionState::Unresolved } else { ResolutionState::MultipleCandidates },
+                    candidate_symbol_ids: candidates.iter().map(|candidate| candidate.id.clone()).collect(),
+                    candidate_callable_ids: Vec::new(),
+                    evidences: vec![EvidenceItem {
+                        kind: EvidenceKind::StaticDeduction, rule: rule.into(), file_path: sym.file_path.clone(),
+                        line: sym.start_line, column: sym.start_column.max(1),
+                        detail: format!("Superclasse '{sup_raw}' possui destino não confirmado"),
+                        runtime_dependent: false,
+                        limitation: Some(if version_unverified { "Versão Maven ausente, dinâmica ou em intervalo não foi resolvida".into() } else { "Há múltiplas declarações candidatas".into() }),
+                    }],
+                });
             }
         }
 
@@ -294,6 +326,7 @@ pub fn resolve_environment_graph(
                     });
                 }
                 TypeResolution::Ambiguous { candidates, rule } => {
+                    let version_unverified = rule == "dependency_version_unverified";
                     occurrences.push(RelationOccurrence {
                         id: next_occ_id(sym.project_id),
                         project_id: sym.project_id,
@@ -308,7 +341,7 @@ pub fn resolve_environment_graph(
                         file_path: sym.file_path.clone(),
                         line: sym.start_line,
                         column: sym.start_column.max(1),
-                        resolution_state: ResolutionState::MultipleCandidates,
+                        resolution_state: if version_unverified { ResolutionState::Unresolved } else { ResolutionState::MultipleCandidates },
                         candidate_symbol_ids: candidates.iter().map(|c| c.id.clone()).collect(),
                         candidate_callable_ids: Vec::new(),
                         evidences: vec![EvidenceItem {
@@ -317,9 +350,9 @@ pub fn resolve_environment_graph(
                             file_path: sym.file_path.clone(),
                             line: sym.start_line,
                             column: sym.start_column.max(1),
-                            detail: format!("Referência ambígua a interface '{iface_raw}'"),
+                            detail: if version_unverified { format!("Interface '{iface_raw}' é candidata, mas a versão da dependência não foi verificada") } else { format!("Referência ambígua a interface '{iface_raw}'") },
                             runtime_dependent: false,
-                            limitation: Some("Múltiplos tipos candidatos no escopo analisado".into()),
+                            limitation: Some(if version_unverified { "Versão Maven ausente, dinâmica ou em intervalo não foi resolvida".into() } else { "Múltiplos tipos candidatos no escopo analisado".into() }),
                         }],
                     });
                 }
@@ -333,6 +366,7 @@ pub fn resolve_environment_graph(
 
     // 3. Emit Spring XML `<bean>` wiring edges (`CONFIG_WIRES`)
     for bean in config_beans {
+        if cancelled() { return None; }
         let owner_candidates = ctx
             .by_fqn_normalized
             .get(&bean.class_name.replace('$', "."))
@@ -419,21 +453,65 @@ pub fn resolve_environment_graph(
 
     // 4. Per-symbol structural & behavioral resolution
     for sym in symbols {
+        if cancelled() { return None; }
         // 4a. COBOL COPY -> INCLUDES_COPYBOOK
         if sym.language == "cobol" && sym.kind == "Program" {
-            for imp in &sym.imports {
-                if let Some(copy_name) = imp.strip_prefix("cobol::copybook::") {
-                    if let Some(copy_syms) = ctx.cobol_copybooks.get(copy_name) {
-                        for &cpy_sym in copy_syms {
+            let facts: Vec<_> = sym.source_facts.iter().filter(|f| f.kind == "cobol_copy").collect();
+            let copies: Vec<(&str, usize, bool)> = if facts.is_empty() {
+                sym.imports.iter().filter_map(|imp| imp.strip_prefix("cobol::copybook::")
+                    .map(|name| (name, sym.start_line, false))).collect()
+            } else {
+                facts.iter().map(|fact| (fact.text.as_str(), fact.line, true)).collect()
+            };
+            for (copy_name, copy_line, has_exact_line) in copies {
+                    let copy_syms: Vec<_> = ctx.cobol_copybooks.get(copy_name)
+                        .into_iter().flatten().copied()
+                        .filter(|candidate| candidate.project_id == sym.project_id)
+                        .collect();
+                    if copy_syms.len() > 1 {
+                        occurrences.push(RelationOccurrence {
+                            id: next_occ_id(sym.project_id),
+                            project_id: sym.project_id,
+                            source_symbol_id: sym.id.clone(),
+                            source_callable_id: None,
+                            source_method: None,
+                            relation_kind: "INCLUDES_COPYBOOK".into(),
+                            expression: format!("COPY {copy_name}"),
+                            receiver: None,
+                            target_name: copy_name.to_string(),
+                            arity: None,
+                            file_path: sym.file_path.clone(),
+                            line: copy_line,
+                            column: 1,
+                            resolution_state: ResolutionState::MultipleCandidates,
+                            candidate_symbol_ids: copy_syms.iter().map(|s| s.id.clone()).collect(),
+                            candidate_callable_ids: Vec::new(),
+                            evidences: vec![EvidenceItem {
+                                kind: EvidenceKind::ExplicitDeclaration,
+                                rule: "cobol_copy_ambiguous".into(),
+                                file_path: sym.file_path.clone(),
+                                line: copy_line,
+                                column: 1,
+                                detail: format!("COPY {copy_name}: {} candidatos", copy_syms.len()),
+                                runtime_dependent: false,
+                                limitation: Some(if has_exact_line {
+                                    "A ordem de bibliotecas de copybooks não foi determinada".into()
+                                } else {
+                                    "Ordem de bibliotecas desconhecida e localização exata indisponível; reindexe o projeto".into()
+                                }),
+                            }],
+                        });
+                    } else if !copy_syms.is_empty() {
+                        for cpy_sym in copy_syms {
                             let ev = EvidenceItem {
                                 kind: EvidenceKind::ExplicitDeclaration,
                                 rule: "cobol_copy_directive".into(),
                                 file_path: sym.file_path.clone(),
-                                line: sym.start_line,
+                                line: copy_line,
                                 column: 1,
                                 detail: format!("COPY {copy_name}"),
                                 runtime_dependent: false,
-                                limitation: None,
+                                limitation: if has_exact_line { None } else { Some("Localização exata indisponível; reindexe o projeto".into()) },
                             };
                             collector.record(EdgeRecord {
                                 source_id: sym.id.clone(),
@@ -462,7 +540,7 @@ pub fn resolve_environment_graph(
                                 target_name: copy_name.to_string(),
                                 arity: None,
                                 file_path: sym.file_path.clone(),
-                                line: sym.start_line,
+                                line: copy_line,
                                 column: 1,
                                 resolution_state: ResolutionState::ResolvedStatically,
                                 candidate_symbol_ids: vec![cpy_sym.id.clone()],
@@ -483,7 +561,7 @@ pub fn resolve_environment_graph(
                             target_name: copy_name.to_string(),
                             arity: None,
                             file_path: sym.file_path.clone(),
-                            line: sym.start_line,
+                            line: copy_line,
                             column: 1,
                             resolution_state: ResolutionState::Unresolved,
                             candidate_symbol_ids: Vec::new(),
@@ -492,15 +570,18 @@ pub fn resolve_environment_graph(
                                 kind: EvidenceKind::ExplicitDeclaration,
                                 rule: "cobol_copy_missing".into(),
                                 file_path: sym.file_path.clone(),
-                                line: sym.start_line,
+                                line: copy_line,
                                 column: 1,
                                 detail: format!("Copybook '{copy_name}' não encontrado"),
                                 runtime_dependent: false,
-                                limitation: Some("Arquivo .cpy ausente nos diretórios analisados".into()),
+                                limitation: Some(if has_exact_line {
+                                    "Arquivo .cpy ausente nos diretórios analisados".into()
+                                } else {
+                                    "Arquivo .cpy ausente; localização exata indisponível, reindexe o projeto".into()
+                                }),
                             }],
                         });
                     }
-                }
             }
         }
 
@@ -556,6 +637,7 @@ pub fn resolve_environment_graph(
             let mut expr_return_types: HashMap<String, String> = HashMap::new();
 
             for call in &method.calls {
+                if cancelled() { return None; }
                 let stats = coverage_by_project.entry(sym.project_id).or_default();
 
                 // Dispatch specialized cross-language / ecosystem call kinds first
@@ -688,11 +770,12 @@ pub fn resolve_environment_graph(
         }
     }
 
-    LinkerOutput {
+    if cancelled() { return None; }
+    Some(LinkerOutput {
         edges: collector.finish(),
         occurrences,
         coverage_by_project,
-    }
+    })
 }
 
 fn build_resolver_context<'a>(
@@ -751,21 +834,22 @@ fn build_resolver_context<'a>(
     }
 
     let mut allowed_dep_projects: HashMap<i64, HashSet<i64>> = HashMap::new();
+    let mut confirmed_dep_projects: HashMap<i64, HashSet<i64>> = HashMap::new();
     for p in projects {
         let mut set = HashSet::new();
+        let mut confirmed = HashSet::new();
         set.insert(p.id);
+        confirmed.insert(p.id);
         for dep in &p.dependencies {
             for target_p in projects {
-                let artifact_matches = target_p.artifact_id.as_deref()
-                    == Some(dep.artifact_id.as_str())
-                    || target_p.name == dep.artifact_id
-                    || target_p.modules.iter().any(|m| m == &dep.artifact_id);
-                if artifact_matches {
+                if project_matches_dependency(dep, target_p) {
                     set.insert(target_p.id);
+                    if dependency_version_verified(dep, target_p) { confirmed.insert(target_p.id); }
                 }
             }
         }
         allowed_dep_projects.insert(p.id, set);
+        confirmed_dep_projects.insert(p.id, confirmed);
     }
 
     let mut beans_by_id: HashMap<&'a str, Vec<&'a ConfigBeanBinding>> = HashMap::new();
@@ -785,9 +869,41 @@ fn build_resolver_context<'a>(
         cobol_programs,
         cobol_copybooks,
         allowed_dep_projects,
+        confirmed_dep_projects,
         has_project_metadata: !projects.is_empty(),
         beans_by_id,
         beans_by_owner_class,
+    }
+}
+
+fn exact_dependency_version(version: Option<&str>) -> Option<&str> {
+    version.map(str::trim).filter(|value| !value.is_empty()
+        && !value.contains("${") && !value.contains(['[', ']', '(', ')', ',', '+'])
+        && !matches!(*value, "LATEST" | "RELEASE"))
+}
+
+fn dependency_version_verified(dep: &MavenDependency, target: &ProjectRecord) -> bool {
+    matches!((exact_dependency_version(dep.version.as_deref()), exact_dependency_version(target.artifact_version.as_deref())), (Some(requested), Some(actual)) if requested == actual)
+}
+
+pub(crate) fn project_matches_dependency(dep: &MavenDependency, target: &ProjectRecord) -> bool {
+    let group = dep.group_id.trim();
+    let artifact = dep.artifact_id.trim();
+    let versions_compatible = match (exact_dependency_version(dep.version.as_deref()), exact_dependency_version(target.artifact_version.as_deref())) {
+        (Some(requested), Some(actual)) => requested == actual,
+        _ => true, // Ranges, inherited configuration and absent versions remain unverified.
+    };
+    !group.is_empty() && !artifact.is_empty() && !group.contains("${") && !artifact.contains("${")
+        && target.group_id.as_deref() == Some(group)
+        && target.artifact_id.as_deref() == Some(artifact)
+        && versions_compatible
+}
+
+fn visible_single_type<'a>(owner: &SymbolRecord, target: &'a SymbolRecord, evidence_kind: EvidenceKind, rule: &'static str, ctx: &ResolverContext<'a>) -> TypeResolution<'a> {
+    if owner.project_id != target.project_id && !ctx.confirmed_dep_projects.get(&owner.project_id).is_some_and(|set| set.contains(&target.project_id)) {
+        TypeResolution::Ambiguous { candidates: vec![target], rule: "dependency_version_unverified" }
+    } else {
+        TypeResolution::Resolved { symbol: target, evidence_kind, rule }
     }
 }
 
@@ -796,30 +912,19 @@ fn filter_by_project_visibility<'a>(
     candidates: &[&'a SymbolRecord],
     ctx: &ResolverContext<'a>,
 ) -> Vec<&'a SymbolRecord> {
-    if candidates.len() <= 1 {
-        return candidates.to_vec();
-    }
-    let same_proj: Vec<&'a SymbolRecord> = candidates
-        .iter()
-        .copied()
-        .filter(|s| s.project_id == owner.project_id)
-        .collect();
-    if same_proj.len() == 1 {
-        return same_proj;
-    }
-    if ctx.has_project_metadata {
+    let visible: Vec<&'a SymbolRecord> = if ctx.has_project_metadata {
         if let Some(allowed) = ctx.allowed_dep_projects.get(&owner.project_id) {
-            let visible: Vec<&'a SymbolRecord> = candidates
+            candidates
                 .iter()
                 .copied()
                 .filter(|s| allowed.contains(&s.project_id))
-                .collect();
-            if !visible.is_empty() {
-                return visible;
-            }
-        }
-    }
-    candidates.to_vec()
+                .collect()
+        } else { Vec::new() }
+    } else { candidates.iter().copied().filter(|s| s.project_id == owner.project_id).collect() };
+    let qualified: HashSet<_> = visible.iter().map(|s| s.qualified_name.replace('$', ".")).collect();
+    if qualified.len() > 1 { return visible; }
+    let same_proj: Vec<_> = visible.iter().copied().filter(|s| s.project_id == owner.project_id).collect();
+    if same_proj.is_empty() { visible } else { same_proj }
 }
 
 fn resolve_type_in_context<'a>(
@@ -841,11 +946,7 @@ fn resolve_type_in_context<'a>(
         if let Some(cands) = ctx.by_fqn_normalized.get(&norm) {
             let visible = filter_by_project_visibility(owner, cands, ctx);
             return match visible.as_slice() {
-                [only] => TypeResolution::Resolved {
-                    symbol: *only,
-                    evidence_kind: EvidenceKind::ExplicitDeclaration,
-                    rule: "qualified_type_reference",
-                },
+                [only] => visible_single_type(owner, only, EvidenceKind::ExplicitDeclaration, "qualified_type_reference", ctx),
                 many if !many.is_empty() => TypeResolution::Ambiguous {
                     candidates: many.to_vec(),
                     rule: "ambiguous_qualified_type",
@@ -873,11 +974,7 @@ fn resolve_type_in_context<'a>(
                 if let Some(cands) = ctx.by_fqn_normalized.get(&nested_fqn) {
                     let visible = filter_by_project_visibility(owner, cands, ctx);
                     if let [only] = visible.as_slice() {
-                        return TypeResolution::Resolved {
-                            symbol: *only,
-                            evidence_kind: EvidenceKind::ExplicitDeclaration,
-                            rule: "relative_nested_type",
-                        };
+                        return visible_single_type(owner, only, EvidenceKind::ExplicitDeclaration, "relative_nested_type", ctx);
                     }
                 }
             }
@@ -914,11 +1011,7 @@ fn resolve_type_in_context<'a>(
     if let Some(cands) = ctx.by_fqn_normalized.get(&nested_under_owner) {
         let visible = filter_by_project_visibility(owner, cands, ctx);
         if let [only] = visible.as_slice() {
-            return TypeResolution::Resolved {
-                symbol: *only,
-                evidence_kind: EvidenceKind::ExplicitDeclaration,
-                rule: "member_nested_type",
-            };
+            return visible_single_type(owner, only, EvidenceKind::ExplicitDeclaration, "member_nested_type", ctx);
         }
     }
     if let Some(enc_id) = &owner.enclosing_symbol_id {
@@ -942,11 +1035,7 @@ fn resolve_type_in_context<'a>(
             if let Some(cands) = ctx.by_fqn_normalized.get(&sibling_fqn) {
                 let visible = filter_by_project_visibility(owner, cands, ctx);
                 if let [only] = visible.as_slice() {
-                    return TypeResolution::Resolved {
-                        symbol: *only,
-                        evidence_kind: EvidenceKind::ExplicitDeclaration,
-                        rule: "sibling_nested_type",
-                    };
+                    return visible_single_type(owner, only, EvidenceKind::ExplicitDeclaration, "sibling_nested_type", ctx);
                 }
             }
         }
@@ -976,10 +1065,10 @@ fn resolve_type_in_context<'a>(
         if let Some(cands) = ctx.by_fqn_normalized.get(&norm_imp) {
             let visible = filter_by_project_visibility(owner, cands, ctx);
             return match visible.as_slice() {
-                [only] => TypeResolution::Resolved {
-                    symbol: *only,
-                    evidence_kind: EvidenceKind::ExplicitDeclaration,
-                    rule: "explicit_import",
+                [only] => visible_single_type(owner, only, EvidenceKind::ExplicitDeclaration, "explicit_import", ctx),
+                [] => TypeResolution::External {
+                    qualified_or_name: (*imp).clone(),
+                    rule: "imported_type_not_visible_in_project_dependencies",
                 },
                 many => TypeResolution::Ambiguous {
                     candidates: many.to_vec(),
@@ -1026,11 +1115,8 @@ fn resolve_type_in_context<'a>(
         if !same_pkg_any.is_empty() {
             let visible = filter_by_project_visibility(owner, &same_pkg_any, ctx);
             return match visible.as_slice() {
-                [only] => TypeResolution::Resolved {
-                    symbol: *only,
-                    evidence_kind: EvidenceKind::StaticDeduction,
-                    rule: "same_package_cross_module",
-                },
+                [only] => visible_single_type(owner, only, EvidenceKind::StaticDeduction, "same_package_cross_module", ctx),
+                [] => TypeResolution::Unresolved,
                 many => TypeResolution::Ambiguous {
                     candidates: many.to_vec(),
                     rule: "ambiguous_split_package",
@@ -1059,11 +1145,8 @@ fn resolve_type_in_context<'a>(
             wildcard_matches.retain(|s| seen.insert(s.id.as_str()));
             let visible = filter_by_project_visibility(owner, &wildcard_matches, ctx);
             return match visible.as_slice() {
-                [only] => TypeResolution::Resolved {
-                    symbol: *only,
-                    evidence_kind: EvidenceKind::StaticDeduction,
-                    rule: "wildcard_import_unique",
-                },
+                [only] => visible_single_type(owner, only, EvidenceKind::StaticDeduction, "wildcard_import_unique", ctx),
+                [] => TypeResolution::Unresolved,
                 many => TypeResolution::Ambiguous {
                     candidates: many.to_vec(),
                     rule: "ambiguous_wildcard_imports",
@@ -1313,14 +1396,15 @@ fn resolve_java_call_site<'a>(
             return None;
         }
         TypeResolution::Ambiguous { candidates, rule } => {
-            stats.ambiguous_calls += 1;
+            let version_unverified = rule == "dependency_version_unverified";
+            if version_unverified { stats.unresolved_calls += 1; } else { stats.ambiguous_calls += 1; }
             occurrences.push(RelationOccurrence {
                 id: next_occ_id(sym.project_id),
                 project_id: sym.project_id,
                 source_symbol_id: sym.id.clone(),
                 source_callable_id: Some(method.id.clone()),
                 source_method: Some(method.name.clone()),
-                relation_kind: "CALLS".into(),
+                relation_kind: if call.call_kind == "constructor" { "INSTANTIATES".into() } else { "CALLS".into() },
                 expression: expr_display,
                 receiver: call.qualifier.clone(),
                 target_name: call.method_name.clone(),
@@ -1328,7 +1412,7 @@ fn resolve_java_call_site<'a>(
                 file_path: sym.file_path.clone(),
                 line: call.line,
                 column: call.column.max(1),
-                resolution_state: ResolutionState::MultipleCandidates,
+                resolution_state: if version_unverified { ResolutionState::Unresolved } else { ResolutionState::MultipleCandidates },
                 candidate_symbol_ids: candidates.iter().map(|c| c.id.clone()).collect(),
                 candidate_callable_ids: Vec::new(),
                 evidences: vec![EvidenceItem {
@@ -1337,9 +1421,9 @@ fn resolve_java_call_site<'a>(
                     file_path: sym.file_path.clone(),
                     line: call.line,
                     column: call.column.max(1),
-                    detail: format!("Tipo receptor '{type_str}' possui múltiplos candidatos ambíguos"),
+                    detail: if version_unverified { format!("Tipo receptor '{type_str}' é candidato, mas a versão da dependência não foi verificada") } else { format!("Tipo receptor '{type_str}' possui múltiplos candidatos ambíguos") },
                     runtime_dependent: false,
-                    limitation: Some("Ambiguidade de pacotes/imports não resolvida".into()),
+                    limitation: Some(if version_unverified { "Versão Maven ausente, dinâmica ou em intervalo não foi resolvida".into() } else { "Ambiguidade de pacotes/imports não resolvida".into() }),
                 }],
             });
             return None;
@@ -1590,16 +1674,23 @@ fn resolve_java_call_site<'a>(
     let mut seen_callable = HashSet::new();
     matched_pairs.retain(|(ts, tm)| seen_callable.insert((ts.id.as_str(), tm.id.as_str())));
 
-    let return_type_hint = matched_pairs
-        .first()
-        .map(|(_, tm)| tm.return_type.clone())
-        .or_else(|| {
-            declared_sym
-                .methods
-                .iter()
-                .find(|m| m.name == call.method_name)
-                .map(|m| m.return_type.clone())
-        });
+    // A return type is written in the callee's import/package context, not the caller's.
+    // Only propagate a type when all resolved candidates agree; choosing the first
+    // overload would invent a destination for a later chained invocation.
+    let return_types: HashSet<String> = matched_pairs.iter().filter_map(|(owner, target)| {
+        match resolve_type_in_context(owner, &target.return_type, ctx) {
+            TypeResolution::Resolved { symbol, .. } => Some(if symbol.package_name.is_empty() {
+                symbol.name.clone()
+            } else {
+                format!("{}.{}", symbol.package_name, symbol.name)
+            }),
+            _ => None,
+        }
+    }).collect();
+    let return_type_hint = if !matched_pairs.is_empty() && return_types.len() == 1 &&
+        matched_pairs.iter().all(|(owner, target)| matches!(resolve_type_in_context(owner, &target.return_type, ctx), TypeResolution::Resolved { .. })) {
+        return_types.into_iter().next()
+    } else { None };
 
     if matched_pairs.is_empty() {
         // Preserve legacy boundary behavior for CICS/DB connectors without source methods if applicable
@@ -2324,7 +2415,6 @@ fn resolve_cobol_or_cics_program_call(
 struct HttpEndpointTarget<'a> {
     symbol: &'a SymbolRecord,
     method: &'a MethodSummary,
-    http_verb: Option<&'a str>,
     route_path: &'a str,
 }
 
@@ -2335,11 +2425,13 @@ fn collect_http_endpoints<'a>(symbols: &'a [SymbolRecord]) -> Vec<HttpEndpointTa
             continue;
         }
         for m in &sym.methods {
-            if let Some(route) = m.route_path.as_deref() {
+            let routes: Vec<&str> = if m.route_paths.is_empty() {
+                m.route_path.as_deref().into_iter().collect()
+            } else { m.route_paths.iter().map(String::as_str).collect() };
+            for route in routes {
                 out.push(HttpEndpointTarget {
                     symbol: sym,
                     method: m,
-                    http_verb: m.http_method.as_deref(),
                     route_path: route,
                 });
             }
@@ -2349,6 +2441,7 @@ fn collect_http_endpoints<'a>(symbols: &'a [SymbolRecord]) -> Vec<HttpEndpointTa
 }
 
 fn url_matches_route_template(request_url: &str, route_template: &str) -> bool {
+    if route_template.contains("{caminho não resolvido}") { return false; }
     let clean_req = request_url.trim_matches('/');
     let clean_tpl = route_template.trim_matches('/').trim_end_matches("/*");
     if clean_req == clean_tpl {
@@ -2375,6 +2468,26 @@ fn url_matches_route_template(request_url: &str, route_template: &str) -> bool {
     offset == 0 || req_segs.len() == tpl_segs.len() + 1
 }
 
+fn url_may_match_partial_route(request_url: &str, route_template: &str) -> bool {
+    let marker = "{caminho não resolvido}";
+    if !route_template.contains(marker) { return false; }
+    let req: Vec<_> = request_url.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    let template: Vec<_> = route_template.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    let first = template.iter().position(|part| *part == marker);
+    let last = template.iter().rposition(|part| *part == marker);
+    let (Some(first), Some(last)) = (first, last) else { return true; };
+    let prefix = &template[..first];
+    let suffix = &template[last + 1..];
+    let segment_matches = |request: &str, pattern: &str| {
+        (pattern.starts_with('{') && pattern.ends_with('}')) || pattern == "*" || request.eq_ignore_ascii_case(pattern)
+    };
+    (0..=1).any(|offset| {
+        req.len() >= offset + prefix.len() + suffix.len()
+            && prefix.iter().zip(&req[offset..]).all(|(p, r)| segment_matches(r, p))
+            && suffix.iter().rev().zip(req.iter().rev()).all(|(p, r)| segment_matches(r, p))
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_web_ajax_call(
     sym: &SymbolRecord,
@@ -2398,16 +2511,34 @@ fn resolve_web_ajax_call(
         .filter(|v| matches!(*v, "GET" | "POST" | "PUT" | "DELETE" | "PATCH"));
     let is_dynamic = call.condition.is_some();
 
-    let matches: Vec<&HttpEndpointTarget<'_>> = endpoints
+    // 2 = compatible, 1 = unknown, 0 = incompatible.
+    let verb_match = |ep: &&HttpEndpointTarget<'_>| {
+        let values: Vec<&str> = if ep.method.http_methods.is_empty() {
+            ep.method.http_method.as_deref().into_iter().collect()
+        } else { ep.method.http_methods.iter().map(String::as_str).collect() };
+        let unknown = values.is_empty() || values.contains(&"{método não resolvido}");
+        match verb {
+            Some(requested) if values.iter().any(|value| value.eq_ignore_ascii_case(requested) || matches!(*value, "REQUEST" | "HTTP")) => 2,
+            Some(_) if unknown => 1,
+            Some(_) => 0,
+            None if unknown => 1,
+            None => 2,
+        }
+    };
+    let mut matches: Vec<&HttpEndpointTarget<'_>> = endpoints
         .iter()
-        .filter(|ep| {
-            let verb_ok = match (verb, ep.http_verb) {
-                (Some(v1), Some(v2)) => v1.eq_ignore_ascii_case(v2),
-                _ => true,
-            };
-            verb_ok && url_matches_route_template(target_url, ep.route_path)
-        })
+        .filter(|ep| verb_match(ep) == 2)
+        .filter(|ep| url_matches_route_template(target_url, ep.route_path))
         .collect();
+    let mut partial: Vec<&HttpEndpointTarget<'_>> = endpoints
+        .iter()
+        .filter(|ep| verb_match(ep) > 0)
+        .filter(|ep| url_may_match_partial_route(target_url, ep.route_path)
+            || (verb_match(ep) == 1 && url_matches_route_template(target_url, ep.route_path)))
+        .collect();
+    let mut matched_methods = HashSet::new();
+    matches.retain(|ep| matched_methods.insert(ep.method.id.as_str()));
+    partial.retain(|ep| matched_methods.insert(ep.method.id.as_str()));
 
     if matches.is_empty() {
         stats.unresolved_calls += 1;
@@ -2426,23 +2557,27 @@ fn resolve_web_ajax_call(
             line: call.line,
             column: call.column.max(1),
             resolution_state: ResolutionState::Unresolved,
-            candidate_symbol_ids: Vec::new(),
-            candidate_callable_ids: Vec::new(),
+            candidate_symbol_ids: partial.iter().map(|ep| ep.symbol.id.clone()).collect(),
+            candidate_callable_ids: partial.iter().map(|ep| ep.method.id.clone()).collect(),
             evidences: vec![EvidenceItem {
                 kind: EvidenceKind::StaticDeduction,
                 rule: "web_ajax_endpoint_unresolved".into(),
                 file_path: sym.file_path.clone(),
                 line: call.line,
                 column: call.column.max(1),
-                detail: format!("Nenhum endpoint REST/Servlet correspondente à URL '{target_url}'"),
+                detail: if partial.is_empty() {
+                    format!("Nenhum endpoint REST/Servlet correspondente à URL '{target_url}'")
+                } else {
+                    format!("Endpoint candidato para '{target_url}' requer resolução adicional")
+                },
                 runtime_dependent: is_dynamic,
-                limitation: Some("Endpoint pode pertencer a outro serviço ou filtro dinâmico".into()),
+                limitation: Some(if partial.is_empty() { "Endpoint pode pertencer a outro serviço ou filtro dinâmico".into() } else { "Há rotas candidatas com caminho ou método HTTP parcialmente reconhecido".into() }),
             }],
         });
         return;
     }
 
-    let multi = matches.len() > 1;
+    let multi = matches.len() + partial.len() > 1;
     let res_state = if multi || is_dynamic {
         if multi {
             stats.ambiguous_calls += 1;
@@ -2513,8 +2648,8 @@ fn resolve_web_ajax_call(
         line: call.line,
         column: call.column.max(1),
         resolution_state: res_state,
-        candidate_symbol_ids: matches.iter().map(|m| m.symbol.id.clone()).collect(),
-        candidate_callable_ids: matches.iter().map(|m| m.method.id.clone()).collect(),
+        candidate_symbol_ids: matches.iter().chain(partial.iter()).map(|m| m.symbol.id.clone()).collect(),
+        candidate_callable_ids: matches.iter().chain(partial.iter()).map(|m| m.method.id.clone()).collect(),
         evidences: vec![EvidenceItem {
             kind: EvidenceKind::ConfigurationBinding,
             rule: "web_ajax_route_match".into(),
@@ -2523,7 +2658,7 @@ fn resolve_web_ajax_call(
             column: call.column.max(1),
             detail: format!("Vinculação HTTP estática para '{target_url}'"),
             runtime_dependent: is_dynamic || multi,
-            limitation: None,
+            limitation: if partial.is_empty() { None } else { Some("Outras rotas candidatas possuem caminho ou método HTTP parcialmente desconhecido".into()) },
         }],
     });
 }
@@ -2665,15 +2800,15 @@ pub fn compute_project_links(
                 if p_from.id == p_to.id {
                     continue;
                 }
-                let matches_artifact = p_to.artifact_id.as_deref()
-                    == Some(dep.artifact_id.as_str())
-                    || p_to.modules.iter().any(|m| m == &dep.artifact_id);
-                if matches_artifact && seen.insert((p_from.id, p_to.id, "MAVEN")) {
+                let matches_artifact = project_matches_dependency(dep, p_to);
+                let version_confirmed = dependency_version_verified(dep, p_to);
+                let confirmed_alternative = p_from.dependencies.iter().any(|candidate| project_matches_dependency(candidate, p_to) && dependency_version_verified(candidate, p_to));
+                if matches_artifact && (version_confirmed || !confirmed_alternative) && seen.insert((p_from.id, p_to.id, "MAVEN")) {
                     links.push(ProjectLink {
                         from_project_id: p_from.id,
                         to_project_id: p_to.id,
-                        link_kind: "MAVEN".to_string(),
-                        detail: format!("dependência declarada -> {}", dep.artifact_id),
+                        link_kind: if version_confirmed { "MAVEN" } else { "MAVEN_CANDIDATE" }.to_string(),
+                        detail: if version_confirmed { format!("dependência declarada -> {}", dep.artifact_id) } else { format!("dependência candidata -> {}; versão não verificada", dep.artifact_id) },
                     });
                 }
             }
@@ -2826,6 +2961,7 @@ mod reform_tests {
             superclass: None,
             implements: vec![],
             imports: vec![],
+            source_facts: vec![],
             file_path: "Test.java".into(),
             start_line: 1,
             end_line: 10,
@@ -2870,5 +3006,16 @@ mod reform_tests {
         assert!(!out.edges.iter().any(|e| e.edge_kind == "IMPLEMENTS"));
         assert!(out.occurrences.iter().any(|o| o.relation_kind == "IMPLEMENTS"
             && o.resolution_state == ResolutionState::MultipleCandidates));
+    }
+
+    #[test]
+    fn absent_project_metadata_does_not_prove_cross_project_visibility() {
+        let mut external = symbol("foreign.Port", "foreign", "Port", "Interface");
+        external.project_id = 2;
+        let mut implementation = symbol("impl.Worker", "impl", "Worker", "Class");
+        implementation.imports.push("foreign.Port".into());
+        implementation.implements.push("Port".into());
+        let result = resolve_environment_graph(&[], &[external, implementation], &[]);
+        assert!(!result.edges.iter().any(|edge| edge.edge_kind == "IMPLEMENTS"));
     }
 }

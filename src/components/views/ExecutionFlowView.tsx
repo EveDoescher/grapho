@@ -1,4 +1,5 @@
 import { ROUTED_EDGE_TYPES } from "../shared/RoutedEdge";
+import { EnumValues } from "../shared/EnumValues";
 import {
   applyElkLayoutToGraph,
   buildElkGraphWithSeparatedPorts,
@@ -37,12 +38,15 @@ import {
   GitFork,
   Maximize2,
   RotateCcw,
+  Search,
   Split,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import {
   buildFlowTree,
+  buildFieldTree,
   buildSequence,
+  enumValuesForType,
   indexSymbols,
   layerOf,
   listEntryPoints,
@@ -50,13 +54,14 @@ import {
   resolveType,
   simpleType,
   type EntryPoint,
+  type FieldNode,
   type FlowTreeNode,
   type Sequence,
 } from "../../lib/flowModel";
 import { readCssVar, readThemeColor } from "../../lib/palette";
 import { LanguageIcon, TechIconOnly } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
-import type { ProjectRecord, SymbolField } from "../../types/grapho";
+import type { ProjectRecord } from "../../types/grapho";
 
 const elk = new ELK();
 
@@ -99,13 +104,38 @@ function layerAccent(stereotype: string): string {
    1. CUSTOM SPATIAL NODES FOR THE EXECUTION FLOWCHART CANVAS
    ============================================================================ */
 
+type FlowDataField = Pick<FieldNode, "name" | "type" | "required" | "enumDeclaredValues">;
+
+function previewFields(fields: FlowDataField[]) {
+  return [...fields].sort((a, b) => Number(!!b.enumDeclaredValues) - Number(!!a.enumDeclaredValues)).slice(0, 4);
+}
+
+function dataFieldsHeight(fields: FlowDataField[]) {
+  return previewFields(fields).reduce((sum, field) => sum + (field.enumDeclaredValues ? 52 : 22), 0)
+    + (fields.length > 4 ? 18 : 0);
+}
+
+function FlowDataFields({ fields }: { fields: FlowDataField[] }) {
+  return <div className="space-y-1">
+    {previewFields(fields).map((field, index) => <div key={`${field.name}:${index}`} className="min-w-0 font-mono text-[10.5px]">
+      <div className="flex justify-between gap-2">
+        <span className="min-w-0 truncate text-ink" title={field.name}>{field.name}{field.required && <span className="text-[var(--c-orange)]"> *</span>}</span>
+        <span className="min-w-0 max-w-[50%] truncate text-ink-3" title={field.type}>{field.enumDeclaredValues && "Enum · "}{simpleType(field.type)}</span>
+      </div>
+      {field.enumDeclaredValues && <EnumValues values={field.enumDeclaredValues} compact />}
+    </div>)}
+    {fields.length > 4 && <div className="text-[10px] text-ink-3">+{fields.length - 4} campos</div>}
+  </div>;
+}
+
 interface FlowEntryData extends Record<string, unknown> {
   protocol: "REST" | "SOAP" | "DIRECT";
   httpMethod: string | null;
   title: string;
   dtoName: string | null;
-  dtoFields: SymbolField[];
-  otherParams: string[];
+  dtoFields: FlowDataField[];
+  dtoEnum?: string[];
+  otherParams: FlowDataField[];
   direction: FlowDirection;
   active: boolean;
   hasDtoSymbol: boolean;
@@ -126,7 +156,7 @@ const FlowEntryNode = memo(function FlowEntryNode({
 
   return (
     <div
-      className="w-[310px] rounded-[20px] transition-shadow"
+      className="w-[310px] rounded-[20px] transition-shadow [overflow-wrap:anywhere]"
       style={{
         background: "var(--island-solid)",
         border: `2px solid ${data.active ? c : `color-mix(in srgb, ${c} 52%, var(--line-strong))`}`,
@@ -159,10 +189,10 @@ const FlowEntryNode = memo(function FlowEntryNode({
               SOAP
             </span>
           ) : (
-            <span className="chip">Invocacao</span>
+            <span className="chip">Invocação</span>
           )}
           <span className="font-mono text-[10.5px] font-semibold tracking-wide uppercase text-ink-2">
-            Porta de Entrada
+            {data.protocol === "DIRECT" ? "Entrada · argumentos" : "Entrada · requisição"}
           </span>
         </div>
       </div>
@@ -173,8 +203,8 @@ const FlowEntryNode = memo(function FlowEntryNode({
         </div>
 
         {data.dtoName ? (
-          <div className="rounded-xl border border-line bg-field p-2.5">
-            <div className="flex items-center justify-between gap-2">
+          <div className="space-y-2 rounded-xl border border-line bg-field p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[10.5px] font-semibold uppercase tracking-wide text-ink-3">
                 Corpo recebido
               </span>
@@ -185,33 +215,12 @@ const FlowEntryNode = memo(function FlowEntryNode({
                 {data.dtoName}
               </span>
             </div>
-            {data.dtoFields.length > 0 && (
-              <div className="mt-2 space-y-1 border-t border-line pt-1.5">
-                {data.dtoFields.slice(0, 4).map((f) => (
-                  <div
-                    key={f.name}
-                    className="flex items-center justify-between gap-2 font-mono text-[10.5px]"
-                  >
-                    <span className="break-all text-ink">
-                      {f.name}
-                      {f.required && (
-                        <span style={{ color: "var(--c-orange)" }}> *</span>
-                      )}
-                    </span>
-                    <span className="shrink-0 text-ink-3">{simpleType(f.fieldType)}</span>
-                  </div>
-                ))}
-                {data.dtoFields.length > 4 && (
-                  <div className="font-mono text-[10px] text-ink-3">
-                    +{data.dtoFields.length - 4} campos no contrato
-                  </div>
-                )}
-              </div>
-            )}
+            {data.dtoEnum && <EnumValues values={data.dtoEnum} compact />}
+            {data.dtoFields.length > 0 && <FlowDataFields fields={data.dtoFields} />}
             {data.hasDtoSymbol && (
               <button
                 type="button"
-                className="btn nodrag nopan mt-2 w-full !h-6 !text-[10.5px]"
+                className="btn nodrag nopan w-full !h-6 !text-[10.5px]"
                 onClick={(e) => {
                   e.stopPropagation();
                   data.onValidatePayload();
@@ -222,17 +231,12 @@ const FlowEntryNode = memo(function FlowEntryNode({
               </button>
             )}
           </div>
-        ) : data.otherParams.length > 0 ? (
-          <div className="flex flex-wrap gap-1">
-            {data.otherParams.map((p, idx) => (
-              <span key={idx} className="chip">
-                {p}
-              </span>
-            ))}
-          </div>
-        ) : (
-          <div className="text-[11px] text-ink-3">Sem payload estruturado de entrada</div>
-        )}
+        ) : null}
+        {data.otherParams.length > 0 && <div className="space-y-1 rounded-xl border border-line bg-field p-2.5">
+          <div className="text-[10.5px] font-semibold uppercase text-ink-3">Parâmetros recebidos</div>
+          <FlowDataFields fields={data.otherParams} />
+        </div>}
+        {!data.dtoName && !data.otherParams.length && <div className="text-[11px] text-ink-3">Nenhum dado de entrada mapeado</div>}
       </div>
 
       <Handle
@@ -660,7 +664,8 @@ interface FlowOutcomeData extends Record<string, unknown> {
   variant: "return" | "exception";
   title: string;
   subtitle: string;
-  fields: SymbolField[];
+  fields: FlowDataField[];
+  enumDeclaredValues?: string[];
   direction: FlowDirection;
 }
 
@@ -673,7 +678,7 @@ const FlowOutcomeNode = memo(function FlowOutcomeNode({
 
   return (
     <div
-      className="w-[286px] rounded-[20px] p-3.5"
+      className="w-[286px] rounded-[20px] p-3.5 [overflow-wrap:anywhere]"
       style={{
         background: `linear-gradient(145deg, color-mix(in srgb, ${c} 13%, var(--island-solid)), var(--island-solid))`,
         border: `${isReturn ? "2px solid" : "1.5px dashed"} color-mix(in srgb, ${c} 55%, var(--line-strong))`,
@@ -693,7 +698,7 @@ const FlowOutcomeNode = memo(function FlowOutcomeNode({
         )}
         <div className="min-w-0">
           <div className="font-mono text-[10px] font-bold uppercase tracking-wider" style={{ color: c }}>
-            {isReturn ? "Retorno declarado" : "Exceção identificada"}
+            {isReturn ? "Saída · retorno declarado" : "Exceção identificada"}
           </div>
           <div className="break-words font-mono text-[12.5px] font-semibold text-ink">
             {data.title}
@@ -702,22 +707,10 @@ const FlowOutcomeNode = memo(function FlowOutcomeNode({
       </div>
       <div className="mt-1 text-[11px] text-ink-2">{data.subtitle}</div>
 
-      {isReturn && data.fields.length > 0 && (
+      {isReturn && (data.enumDeclaredValues || data.fields.length > 0) && (
         <div className="mt-2.5 space-y-1 rounded-xl border border-line bg-field p-2">
-          {data.fields.slice(0, 4).map((f) => (
-            <div
-              key={f.name}
-              className="flex items-center justify-between gap-2 font-mono text-[10.5px]"
-            >
-              <span className="break-all text-ink">{f.name}</span>
-              <span className="shrink-0 text-ink-3">{simpleType(f.fieldType)}</span>
-            </div>
-          ))}
-          {data.fields.length > 4 && (
-            <div className="font-mono text-[10px] text-ink-3">
-              +{data.fields.length - 4} campos no retorno
-            </div>
-          )}
+          {data.enumDeclaredValues && <EnumValues values={data.enumDeclaredValues} compact />}
+          <FlowDataFields fields={data.fields} />
         </div>
       )}
     </div>
@@ -1111,27 +1104,26 @@ function FlowchartCanvasInner({
     const entryTitle =
       activeEntry?.title ??
       (rootMethod?.httpMethod
-        ? `${rootMethod.httpMethod} ${rootMethod.routePath ?? "/"}`
+        ? `${rootMethod.httpMethods?.length ? rootMethod.httpMethods.join(" | ") : rootMethod.httpMethod} ${rootMethod.routePath ?? "/"}`
         : rootMethod?.soapOperation
         ? rootMethod.soapOperation
         : `${rootTree.symbol.name}.${rootMethod?.name ?? "inicio"}()`);
 
-    const dtoSymbol =
-      activeEntry?.bodySymbol ??
-      (idx && rootMethod?.parameters[0]
-        ? resolveType(idx, parseParam(rootMethod.parameters[0]).type, rootTree.symbol.projectId)
-        : null);
-
-    const dtoName =
-      activeEntry?.bodyParam?.type ??
-      (dtoSymbol ? dtoSymbol.name : null);
-
-    const dtoFields = dtoSymbol?.fields ?? [];
-    const otherParams =
-      activeEntry?.otherParams.map((p) => `${p.name}: ${simpleType(p.type)}`) ?? [];
+    const dtoSymbol = activeEntry?.bodySymbol ?? null;
+    const dtoName = activeEntry?.bodyParam?.type ?? null;
+    const dtoEnum = dtoName ? enumValuesForType(dtoName, rootTree.symbol, dtoSymbol) : undefined;
+    const dtoFields = idx && dtoSymbol && dtoSymbol.kind !== "Enum" ? buildFieldTree(idx, dtoSymbol, 1) : [];
+    const otherParams = (activeEntry?.otherParams ?? rootMethod?.parameters.map((raw, index) => parseParam(raw, rootMethod.typedParameters?.[index])) ?? [])
+      .map(parameter => ({
+        name: activeEntry ? `[${parameter.source}] ${parameter.name}` : parameter.name,
+        type: parameter.type,
+        required: false,
+        enumDeclaredValues: idx ? enumValuesForType(parameter.type, rootTree.symbol, resolveType(idx, parameter.type, rootTree.symbol)) : undefined,
+      }));
 
     const entryNodeId = "flow-entry-port";
-    const entryH = 128 + (dtoName ? 68 + Math.min(4, dtoFields.length) * 20 : 24);
+    const entryH = 128 + (dtoName ? 68 + dataFieldsHeight(dtoFields) + (dtoEnum ? 32 : 0) : 0)
+      + (otherParams.length ? 44 + dataFieldsHeight(otherParams) : 0);
     nodes.push({
       id: entryNodeId,
       type: "flowEntry",
@@ -1140,21 +1132,22 @@ function FlowchartCanvasInner({
       h: entryH,
       data: {
         protocol,
-        httpMethod: rootMethod?.httpMethod ?? null,
+        httpMethod: rootMethod?.httpMethods?.length ? rootMethod.httpMethods.join(" | ") : rootMethod?.httpMethod ?? null,
         title: entryTitle,
         dtoName,
         dtoFields,
+        dtoEnum,
         otherParams,
         direction,
         active: false,
-        hasDtoSymbol: !!dtoSymbol,
+        hasDtoSymbol: !!dtoSymbol && dtoSymbol.kind !== "Enum",
         onValidatePayload: () => {
           if (dtoSymbol) {
             selectSymbol(dtoSymbol.id);
             setInspectorTab("payload-studio");
             setRightPanelOpen(true);
           } else {
-            focusSymbolInTab(rootTree.symbol.id, "entrypoints", rootMethod?.name ?? null);
+            focusSymbolInTab(rootTree.symbol.id, "entrypoints", rootMethod?.id ?? null);
           }
         },
       },
@@ -1194,8 +1187,8 @@ function FlowchartCanvasInner({
 
       const formattedParams = m
         ? m.parameters
-            .map((raw) => {
-              const p = parseParam(raw);
+            .map((raw, i) => {
+              const p = parseParam(raw, m.typedParameters?.[i]);
               return p.name ? `${p.name}: ${simpleType(p.type)}` : simpleType(p.type);
             })
             .join(", ")
@@ -1393,23 +1386,23 @@ function FlowchartCanvasInner({
     const responseSymbol =
       activeEntry?.responseSymbol ??
       (idx && returnType !== "void"
-        ? resolveType(idx, returnType, rootTree.symbol.projectId)
+        ? resolveType(idx, returnType, rootTree.symbol)
         : null);
-    const respFields = responseSymbol?.fields ?? [];
+    const respFields = idx && responseSymbol && responseSymbol.kind !== "Enum" ? buildFieldTree(idx, responseSymbol, 1) : [];
+    const responseEnum = enumValuesForType(returnType, rootTree.symbol, responseSymbol);
     const outId = "flow-return-outcome";
     nodes.push({
       id: outId,
       type: "flowOutcome",
       position: { x: 0, y: 0 },
       w: 286,
-      h: 112 + (respFields.length > 0 ? 28 + Math.min(4, respFields.length) * 20 : 0),
+      h: 112 + dataFieldsHeight(respFields) + (responseEnum ? 40 : 0),
       data: {
         variant: "return",
-        title: returnType === "void" ? "Retorno declarado: void" : simpleType(returnType),
-        subtitle: responseSymbol
-          ? `Tipo de retorno associado a ${respFields.length} campo(s); execução não verificada`
-          : "Tipo declarado; resultado em execução não verificado",
+        title: simpleType(returnType),
+        subtitle: returnType === "void" ? "O método não declara um valor de retorno." : "Tipo de retorno declarado pelo método.",
         fields: respFields,
+        enumDeclaredValues: responseEnum,
         direction,
       },
     });
@@ -1490,7 +1483,7 @@ function FlowchartCanvasInner({
     if (activeStepIdx !== null) return;
     const t = setTimeout(() => {
       viewportInitialized.current = true;
-      fitView({ padding: 0.14, minZoom: 0.75, maxZoom: 1, duration: 280 });
+      fitView({ padding: 0.14, maxZoom: 1, duration: 280 });
     }, 50);
     return () => clearTimeout(t);
   }, [layoutNodes, activeStepIdx, fitView]);
@@ -1595,6 +1588,8 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
 
   const inspectSymbol = useWorkspaceStore((s) => s.inspectSymbol);
 
+  const openSearch = useWorkspaceStore((s) => s.setCommandPaletteOpen);
+
   const saved = savedFlowViews.get(viewKey);
   const [perspective, setPerspective] = useState<FlowPerspective>(saved?.perspective ?? "flowchart");
   const [direction, setDirection] = useState<FlowDirection>(saved?.direction ?? "RIGHT");
@@ -1641,7 +1636,7 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
       entryPoints.find(
         (ep) =>
           ep.symbol.id === rootTree.symbol.id &&
-          ep.method.name === rootTree.method?.name
+          ep.method.id === rootTree.method?.id
       ) ?? null
     );
   }, [entryPoints, rootTree]);
@@ -1692,6 +1687,7 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
         <p className="m-0 mt-1 max-w-[380px] text-[12px] text-ink-2">
           Escolha uma entrada ou método no explorador para visualizar as chamadas identificadas no código.
         </p>
+        <button type="button" className="btn mt-3" onClick={() => openSearch(true, true)}><Search size={13} /> Buscar por endpoint ou cURL</button>
       </div>
     );
   }
@@ -1699,20 +1695,20 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
   const rootSymbol = rootTree.symbol;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex h-full min-w-0 flex-col overflow-hidden [overflow-wrap:anywhere]">
       {/* Top Canvas Command Bar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-island-2/70 px-3.5 py-2 select-none">
         <div className="flex min-w-0 items-center gap-2">
           <SymbolIcon kind={rootSymbol.kind} size={18} />
-          <span className="truncate text-[13px] font-semibold text-ink">
+          <span className="min-w-0 truncate text-[13px] font-semibold text-ink" title={rootSymbol.name}>
             {rootSymbol.name}
           </span>
 
-          {rootTree.method && <span className="truncate text-[12px] text-ink-2">· {rootTree.method.name}()</span>}
+          {rootTree.method && <span className="min-w-0 truncate text-[12px] text-ink-2" title={rootTree.method.signature}>· {rootTree.method.name}()</span>}
         </div>
 
         {/* Center: Step-by-Step Camera Player */}
-        <div className="flex items-center gap-1 rounded-xl border border-line bg-field px-1.5 py-0.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1 rounded-xl border border-line bg-field px-1.5 py-0.5">
           <button
             type="button"
             className="btn btn-ghost !h-6 !px-2 !text-[11px]"
@@ -1755,7 +1751,8 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
         </div>
 
         {/* Right: Perspective & Orientation Controls */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <button type="button" className="btn !h-7 !px-2 !text-[11px]" onClick={() => openSearch(true, true)}><Search size={13} /> Buscar por endpoint ou cURL</button>
           {perspective === "flowchart" && (
             <>
               <button
@@ -1802,7 +1799,7 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
             </>
           )}
 
-          <div className="flex rounded-lg border border-line bg-field p-0.5">
+          <div className="flex min-w-0 flex-wrap rounded-lg border border-line bg-field p-0.5">
             <button
               type="button"
               onClick={() => { setPerspective("flowchart"); setActiveStepIdx(null); }}
@@ -1835,7 +1832,7 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
           <p className="m-0">A sequência segue a ordem das chamadas no código. Condições, despacho por interface e retornos em tempo de execução podem alterar esse caminho.</p>
           {(() => { const items: FlowTreeNode[] = []; const visit = (n: FlowTreeNode) => {items.push(n); n.children.forEach(visit);}; visit(rootTree); return items.map(n => <div key={n.id}>
             {n.limited && <p className="m-0">{n.symbol.name}.{n.method?.name}: expansão interrompida por ciclo ou limite de profundidade ou quantidade de etapas.</p>}
-            {n.unresolvedCalls.map((call, i) => <button key={i} className="row block w-full break-all px-2 py-1 text-left font-mono" onClick={() => inspectSymbol(n.symbol.id, n.method?.name)}>{n.symbol.name} · L{call.line} · {call.qualifier ? call.qualifier + "." : ""}{call.methodName}() — destino não confirmado</button>)}
+            {n.unresolvedCalls.map((call, i) => <button key={i} className="row block w-full break-all px-2 py-1 text-left font-mono" onClick={() => inspectSymbol(n.symbol.id, n.method?.id)}>{n.symbol.name} · L{call.line} · {call.qualifier ? call.qualifier + "." : ""}{call.methodName}() — destino não confirmado</button>)}
           </div>); })()}
         </div>
       </details>

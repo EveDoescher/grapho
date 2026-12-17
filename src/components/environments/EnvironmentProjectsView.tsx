@@ -1,6 +1,7 @@
 import { FolderOpen, FolderPlus, GitCompareArrows, Network, RefreshCw, Trash2 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { LanguageIcon, TechBadge, languageLabel } from "../icons/LanguageIcon";
+import { ProjectInventory } from "./ProjectInventory";
 
 export function EnvironmentProjectsView() {
   const snapshot = useWorkspaceStore((s) => s.activeSnapshot);
@@ -80,7 +81,7 @@ export function EnvironmentProjectsView() {
                   )}
                   {(p.groupId || p.artifactId) && (
                     <div className="mt-0.5 break-all font-mono text-[11px] text-ink-3">
-                      {[p.groupId, p.artifactId].filter(Boolean).join(":")}
+                      {[p.groupId, p.artifactId, p.artifactVersion].filter(Boolean).join(":")}
                     </div>
                   )}
                   <div className="mt-0.5 break-all font-mono text-[11px] text-ink-3">{p.rootPath}</div>
@@ -94,6 +95,9 @@ export function EnvironmentProjectsView() {
                     <span className="chip">{p.entrypointsCount} entradas</span>
                     <span className="chip">{p.scanDurationMs} ms</span>
                   </div>
+                  {p.coverage && <p className="m-0 mt-2 text-[11px] text-ink-2">{p.coverage.analyzedComplete} completos · {p.coverage.analyzedPartial} parciais · {p.coverage.failedFiles} falhas · {p.coverage.excludedFiles} exclusões</p>}
+                  {p.coverage && p.dependencies.length > 0 && <p className="m-0 mt-1 text-[11px] text-ink-2">{p.coverage.dependenciesWithoutWorkspaceMatch ?? 0} dependências declaradas sem projeto correspondente aberto. Versões literais são comparadas quando disponíveis; intervalos, valores desconhecidos e disponibilidade das bibliotecas não são verificados.</p>}
+                  <ProjectInventory envId={environment.id} projectId={p.id} indexedAt={p.lastIndexedMs} indexRevision={snapshot.indexRevision} />
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <button
@@ -131,7 +135,7 @@ export function EnvironmentProjectsView() {
           </ul>
         )}
 
-        {projects.length > 1 && (
+        {projects.length > 1 && !snapshot.partial && (
           <section className="rounded-xl border border-line p-4">
             <div className="mb-3 flex items-center gap-2 text-[12.5px] font-semibold text-ink">
               <GitCompareArrows size={16} strokeWidth={1.7} style={{ color: "var(--c-sky)" }} />
@@ -168,7 +172,7 @@ export function EnvironmentProjectsView() {
                         <span className="break-words">{to?.name}</span>
                       </span>
                       <span className="chip shrink-0">
-                        {lnk.linkKind}: {lnk.detail}
+                        {lnk.linkKind === "MAVEN_CANDIDATE" ? "Maven · candidata" : lnk.linkKind}: {lnk.detail}
                       </span>
                     </li>
                   );

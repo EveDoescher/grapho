@@ -24,6 +24,18 @@ pub fn parse_corporate_ecosystem(
     xml_files: &[PathBuf],
     web_files: &[PathBuf],
 ) -> EcosystemParseOutput {
+    parse_corporate_ecosystem_with_progress(project_name, project_root, xml_files, web_files, &|| false, &|_, _| {})
+        .expect("análise sem solicitação de cancelamento")
+}
+
+pub fn parse_corporate_ecosystem_with_progress(
+    project_name: &str,
+    project_root: Option<&Path>,
+    xml_files: &[PathBuf],
+    web_files: &[PathBuf],
+    is_cancelled: &dyn Fn() -> bool,
+    on_progress: &dyn Fn(usize, usize),
+) -> Option<EcosystemParseOutput> {
     let mut out = EcosystemParseOutput {
         config_beans: Vec::new(),
         servlet_mappings: Vec::new(),
@@ -36,7 +48,13 @@ pub fn parse_corporate_ecosystem(
         failed_count: 0,
     };
 
-    for xml_path in xml_files {
+    let total = xml_files.len() + web_files.len();
+    if is_cancelled() { return None; }
+    on_progress(0, total);
+    for (index, xml_path) in xml_files.iter().enumerate() {
+        if is_cancelled() { return None; }
+        if index > 0 { on_progress(index, total); }
+        if is_cancelled() { return None; }
         let file_path_str = xml_path.to_string_lossy().to_string();
         let rel = project_root
             .and_then(|r| xml_path.strip_prefix(r).ok())
@@ -110,7 +128,11 @@ pub fn parse_corporate_ecosystem(
         });
     }
 
-    for web_path in web_files {
+    for (index, web_path) in web_files.iter().enumerate() {
+        if is_cancelled() { return None; }
+        let completed = xml_files.len() + index;
+        if completed > 0 { on_progress(completed, total); }
+        if is_cancelled() { return None; }
         let file_path_str = web_path.to_string_lossy().to_string();
         let rel = project_root
             .and_then(|r| web_path.strip_prefix(r).ok())
@@ -184,6 +206,7 @@ pub fn parse_corporate_ecosystem(
                 superclass: None,
                 implements: Vec::new(),
                 imports: Vec::new(),
+                source_facts: Vec::new(),
                 file_path: file_path_str.clone(),
                 start_line: 1,
                 end_line: lines_count.max(1),
@@ -207,7 +230,9 @@ pub fn parse_corporate_ecosystem(
                     start_column: 1,
                     end_column: 1,
                     http_method: None,
+                    http_methods: Vec::new(),
                     route_path: None,
+                    route_paths: Vec::new(),
                     soap_operation: None,
                     calls: method_calls,
                     throws: Vec::new(),
@@ -231,7 +256,9 @@ pub fn parse_corporate_ecosystem(
         });
     }
 
-    out
+    if is_cancelled() { return None; }
+    if total > 0 { on_progress(total, total); }
+    if is_cancelled() { None } else { Some(out) }
 }
 
 fn byte_offset_to_line(text: &str, offset: usize) -> usize {
@@ -546,6 +573,30 @@ fn normalize_jsp_or_template_url(raw: &str) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_counts_failures_and_cancellation_discards_partial_results() {
+        let suffix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("grapho-eco-progress-{suffix}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let malformed = root.join("invalid.xml");
+        std::fs::write(&malformed, "<beans>").unwrap();
+        let missing = root.join("missing.jsp");
+        let events = std::cell::RefCell::new(Vec::new());
+        let output = parse_corporate_ecosystem_with_progress("test", Some(&root), &[malformed.clone()], &[missing.clone()],
+            &|| false, &|done, total| events.borrow_mut().push((done, total))).unwrap();
+        assert_eq!(output.partial_count, 1);
+        assert_eq!(output.failed_count, 1);
+        assert_eq!(*events.borrow(), vec![(0, 2), (1, 2), (2, 2)]);
+
+        let cancelled = std::cell::Cell::new(false);
+        let events = std::cell::RefCell::new(Vec::new());
+        let result = parse_corporate_ecosystem_with_progress("test", Some(&root), &[malformed], &[missing],
+            &|| cancelled.get(), &|done, total| { events.borrow_mut().push((done, total)); if done == 1 { cancelled.set(true); } });
+        assert!(result.is_none());
+        assert_eq!(*events.borrow(), vec![(0, 2), (1, 2)]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn extracts_spring_xml_beans_profiles_and_jquery_ajax_calls() {

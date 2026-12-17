@@ -46,7 +46,8 @@ export interface OperationalCoverage {
   excludedFiles: number;
   failedFiles: number;
   encodingFallbacks: number;
-  missingDependencies: number;
+  missingDependencies: number | null;
+  dependenciesWithoutWorkspaceMatch?: number;
   missingCopybooks: number;
   resolvedCalls: number;
   ambiguousCalls: number;
@@ -149,6 +150,7 @@ export interface ProjectRecord {
   technologies: string[];
   groupId: string | null;
   artifactId: string | null;
+  artifactVersion?: string | null;
   dependencies: MavenDependency[];
   javaFilesCount: number;
   xmlFilesCount: number;
@@ -210,7 +212,9 @@ export interface MethodSummary {
   startColumn?: number;
   endColumn?: number;
   httpMethod: string | null;
+  httpMethods?: string[];
   routePath: string | null;
+  routePaths?: string[];
   soapOperation: string | null;
   calls: MethodCallSite[];
   throws: ThrownExceptionSite[];
@@ -280,6 +284,9 @@ export interface ExternalBoundary {
 }
 
 export interface EnvironmentSnapshot {
+  /** Only project metadata is available until the graph finishes loading. */
+  partial?: boolean;
+  indexRevision?: number;
   environment: EnvironmentRecord;
   projects: ProjectRecord[];
   symbols: SymbolRecord[];

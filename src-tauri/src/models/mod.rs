@@ -66,6 +66,8 @@ pub struct ProjectRecord {
     pub technologies: Vec<String>,
     pub group_id: Option<String>,
     pub artifact_id: Option<String>,
+    #[serde(default)]
+    pub artifact_version: Option<String>,
     pub dependencies: Vec<MavenDependency>,
     pub java_files_count: usize,
     pub xml_files_count: usize,
@@ -165,7 +167,11 @@ pub struct MethodSummary {
     #[serde(default)]
     pub end_column: usize,
     pub http_method: Option<String>,
+    #[serde(default)]
+    pub http_methods: Vec<String>,
     pub route_path: Option<String>,
+    #[serde(default)]
+    pub route_paths: Vec<String>,
     pub soap_operation: Option<String>,
     pub calls: Vec<MethodCallSite>,
     pub throws: Vec<ThrownExceptionSite>,
@@ -201,6 +207,8 @@ pub struct SymbolRecord {
     pub superclass: Option<String>,
     pub implements: Vec<String>,
     pub imports: Vec<String>,
+    #[serde(default)]
+    pub source_facts: Vec<SourceFact>,
     pub file_path: String,
     pub start_line: usize,
     pub end_line: usize,
@@ -263,6 +271,8 @@ pub struct ExternalBoundary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentSnapshot {
+    #[serde(default)]
+    pub index_revision: i64,
     pub environment: EnvironmentRecord,
     pub projects: Vec<ProjectRecord>,
     pub symbols: Vec<SymbolRecord>,

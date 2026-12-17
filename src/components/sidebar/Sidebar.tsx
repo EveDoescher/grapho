@@ -8,7 +8,7 @@ import {
   Search,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
-import { indexSymbols, listEntryPoints, LAYERS, layerOf } from "../../lib/flowModel";
+import { findMethodByReference, indexSymbols, listEntryPoints, LAYERS, layerOf } from "../../lib/flowModel";
 import { LanguageIcon, TechIconOnly } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
 import { BoundaryIcon } from "../icons/EnvIcons";
@@ -65,6 +65,7 @@ export function Sidebar({ width }: { width: number }) {
           (m) =>
             m.name.toLowerCase().includes(q) ||
             (m.routePath && m.routePath.toLowerCase().includes(q)) ||
+            m.routePaths?.some(route => route.toLowerCase().includes(q)) ||
             (m.soapOperation && m.soapOperation.toLowerCase().includes(q))
         ) ||
         s.fields.some((f) => f.name.toLowerCase().includes(q))
@@ -149,7 +150,7 @@ export function Sidebar({ width }: { width: number }) {
 
   const titles = {
     projects: "Projetos e código",
-    entrypoints: activeTab === "flow" ? "Entradas e métodos" : "Entradas por protocolo",
+    entrypoints: activeTab === "flow" ? "Entradas e métodos" : "Contratos por protocolo",
     classes: activeTab === "layers" ? "Elementos por camada" : "Classes e interfaces",
     boundaries: "Projetos e integrações",
   } as const;
@@ -333,18 +334,18 @@ export function Sidebar({ width }: { width: number }) {
               {!closedGroups.has("ep-rest") && (
                 <div className="mt-0.5 space-y-0.5 pl-2">
                   {restEndpoints.map((ep) => {
-                    const verb = ep.method.httpMethod ?? "HTTP";
+                    const verb = ep.method.httpMethods?.length ? ep.method.httpMethods.join(" | ") : ep.method.httpMethod ?? "HTTP";
                     const vColor = HTTP_COLORS[verb] ?? "jade";
                     const selected =
                       (activeTab === "entrypoints" && lastEntry && snapshot && lastEntry.environmentId === snapshot.environment.id ? lastEntry.symbolId : selectedSymbolId) === ep.symbol.id &&
-                      (activeTab === "entrypoints" && lastEntry && snapshot && lastEntry.environmentId === snapshot.environment.id ? lastEntry.methodName : selectedMethodName) === ep.method.name;
+                      findMethodByReference(ep.symbol, activeTab === "entrypoints" && lastEntry && snapshot && lastEntry.environmentId === snapshot.environment.id ? lastEntry.methodName : selectedMethodName)?.id === ep.method.id;
                     return (
                       <button
                         key={ep.key}
                         type="button"
                         aria-pressed={selected}
                         onClick={() =>
-                          focusSymbolInTab(ep.symbol.id, activeTab === "entrypoints" ? "entrypoints" : "flow", ep.method.name, false)
+                          focusSymbolInTab(ep.symbol.id, activeTab === "entrypoints" ? "entrypoints" : "flow", ep.method.id, false)
                         }
                         className="row w-full px-2 py-1.5 text-left"
                       >
@@ -359,7 +360,7 @@ export function Sidebar({ width }: { width: number }) {
                             {verb}
                           </span>
                           <span className="truncate font-mono text-[11.5px] font-medium text-ink">
-                            {ep.method.routePath ?? "/"}
+                            {ep.method.routePaths?.length ? ep.method.routePaths.join(" | ") : ep.method.routePath ?? "/"}
                           </span>
                         </div>
                         <div className="mt-0.5 truncate pl-1 font-mono text-[10px] text-ink-3">
@@ -396,14 +397,14 @@ export function Sidebar({ width }: { width: number }) {
                   {soapEndpoints.map((ep) => {
                     const selected =
                       (activeTab === "entrypoints" && lastEntry && snapshot && lastEntry.environmentId === snapshot.environment.id ? lastEntry.symbolId : selectedSymbolId) === ep.symbol.id &&
-                      (activeTab === "entrypoints" && lastEntry && snapshot && lastEntry.environmentId === snapshot.environment.id ? lastEntry.methodName : selectedMethodName) === ep.method.name;
+                      findMethodByReference(ep.symbol, activeTab === "entrypoints" && lastEntry && snapshot && lastEntry.environmentId === snapshot.environment.id ? lastEntry.methodName : selectedMethodName)?.id === ep.method.id;
                     return (
                       <button
                         key={ep.key}
                         type="button"
                         aria-pressed={selected}
                         onClick={() =>
-                          focusSymbolInTab(ep.symbol.id, activeTab === "entrypoints" ? "entrypoints" : "flow", ep.method.name, false)
+                          focusSymbolInTab(ep.symbol.id, activeTab === "entrypoints" ? "entrypoints" : "flow", ep.method.id, false)
                         }
                         className="row w-full px-2 py-1.5 text-left"
                       >
@@ -433,7 +434,7 @@ export function Sidebar({ width }: { width: number }) {
           </div>
         )}
 
-        {activeTab === "flow" && <section className="mt-3 border-t border-line pt-3"><h3 className="panel-title px-2">Outros métodos</h3><p className="m-0 px-2 py-1 text-[11px] leading-relaxed text-ink-3">Expanda uma classe para escolher um método que não é uma entrada.</p>{scopedSymbols.map(sym => ({ sym, methods: sym.methods.filter(method => !method.httpMethod && !method.soapOperation && (!q || `${sym.name} ${method.name}`.toLowerCase().includes(q))) })).filter(group => group.methods.length > 0).map(({sym, methods}) => <details key={sym.id} open={q ? true : undefined} className="group mt-1"><summary className="row flex cursor-pointer items-center gap-2 px-2 py-1.5 text-[11px] font-semibold text-ink-2"><ChevronRight size={13} className="shrink-0 text-ink-3 transition-transform group-open:rotate-90" /><span className="min-w-0 flex-1 truncate">{sym.name}</span><span className="chip">{methods.length}</span></summary>{methods.map(method => <button key={method.id} type="button" className="row block w-full truncate px-4 py-1.5 text-left font-mono text-[11px] text-ink" onClick={() => focusSymbolInTab(sym.id, "flow", method.name, false)}>{method.name}()</button>)}</details>)}</section>}
+        {activeTab === "flow" && <section className="mt-3 border-t border-line pt-3"><h3 className="panel-title px-2">Outros métodos</h3><p className="m-0 px-2 py-1 text-[11px] leading-relaxed text-ink-3">Expanda uma classe para escolher um método que não é uma entrada.</p>{scopedSymbols.map(sym => ({ sym, methods: sym.methods.filter(method => !method.httpMethod && !method.soapOperation && (!q || `${sym.name} ${method.name}`.toLowerCase().includes(q))) })).filter(group => group.methods.length > 0).map(({sym, methods}) => <details key={sym.id} open={q ? true : undefined} className="group mt-1"><summary className="row flex cursor-pointer items-center gap-2 px-2 py-1.5 text-[11px] font-semibold text-ink-2"><ChevronRight size={13} className="shrink-0 text-ink-3 transition-transform group-open:rotate-90" /><span className="min-w-0 flex-1 truncate">{sym.name}</span><span className="chip">{methods.length}</span></summary>{methods.map(method => <button key={method.id} type="button" className="row block w-full truncate px-4 py-1.5 text-left font-mono text-[11px] text-ink" onClick={() => focusSymbolInTab(sym.id, "flow", method.id, false)}>{method.signature || `${method.name}()`}</button>)}</details>)}</section>}
         {/* 3. CLASSES GROUPED BY NATURE */}
         {railSection === "classes" && (
           <div className="space-y-1.5">

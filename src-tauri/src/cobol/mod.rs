@@ -29,6 +29,28 @@ pub fn parse_cobol_and_copybooks(
     cobol_files: &[PathBuf],
     copybook_files: &[PathBuf],
 ) -> CobolParseOutput {
+    parse_cobol_and_copybooks_cancellable(project_name, project_root, cobol_files, copybook_files, &|| false)
+        .expect("a análise sem cancelamento deve terminar")
+}
+
+pub fn parse_cobol_and_copybooks_cancellable(
+    project_name: &str,
+    project_root: Option<&Path>,
+    cobol_files: &[PathBuf],
+    copybook_files: &[PathBuf],
+    is_cancelled: &dyn Fn() -> bool,
+) -> Option<CobolParseOutput> {
+    parse_cobol_and_copybooks_with_progress(project_name, project_root, cobol_files, copybook_files, is_cancelled, &|_, _| {})
+}
+
+pub fn parse_cobol_and_copybooks_with_progress(
+    project_name: &str,
+    project_root: Option<&Path>,
+    cobol_files: &[PathBuf],
+    copybook_files: &[PathBuf],
+    is_cancelled: &dyn Fn() -> bool,
+    on_progress: &dyn Fn(usize, usize),
+) -> Option<CobolParseOutput> {
     let mut out = CobolParseOutput {
         symbols: Vec::new(),
         inventory: Vec::new(),
@@ -41,9 +63,15 @@ pub fn parse_cobol_and_copybooks(
     };
 
     // Index available copybooks by uppercase stem (e.g. `ENDOCPY` -> path & extracted fields)
-    let mut copybook_fields_by_name: HashMap<String, Vec<SymbolField>> = HashMap::new();
+    let mut copybook_fields_by_name: HashMap<String, Vec<Vec<SymbolField>>> = HashMap::new();
 
-    for cpy_path in copybook_files {
+    let total = copybook_files.len() + cobol_files.len();
+    if is_cancelled() { return None; }
+    on_progress(0, total);
+    for (index, cpy_path) in copybook_files.iter().enumerate() {
+        if is_cancelled() { return None; }
+        if index > 0 { on_progress(index, total); }
+        if is_cancelled() { return None; }
         let stem = cpy_path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -66,16 +94,17 @@ pub fn parse_cobol_and_copybooks(
                 let fields = extract_cobol_data_items(&logical);
                 let end_line = lines_count.max(1);
 
-                copybook_fields_by_name.insert(stem.clone(), fields.clone());
+                copybook_fields_by_name.entry(stem.clone()).or_default().push(fields.clone());
 
-                let id = format!("cobol::copybook::{stem}");
+                let qualified_name = format!("cobol::copybook::{stem}");
+                let id = format!("file::{rel}::{qualified_name}");
                 out.symbols.push(SymbolRecord {
                     id: id.clone(),
                     project_id: 0,
                     project_name: project_name.to_string(),
                     language: "cobol".into(),
                     module_name: Some("copybooks".into()),
-                    qualified_name: id,
+                    qualified_name,
                     enclosing_symbol_id: None,
                     package_name: "COPYBOOK".into(),
                     name: stem,
@@ -86,6 +115,7 @@ pub fn parse_cobol_and_copybooks(
                     superclass: None,
                     implements: Vec::new(),
                     imports: Vec::new(),
+                    source_facts: Vec::new(),
                     file_path: file_path_str.clone(),
                     start_line: 1,
                     end_line,
@@ -129,7 +159,11 @@ pub fn parse_cobol_and_copybooks(
         }
     }
 
-    for cbl_path in cobol_files {
+    for (index, cbl_path) in cobol_files.iter().enumerate() {
+        if is_cancelled() { return None; }
+        let completed = copybook_files.len() + index;
+        if completed > 0 { on_progress(completed, total); }
+        if is_cancelled() { return None; }
         let file_path_str = cbl_path.to_string_lossy().to_string();
         let rel = project_root
             .and_then(|r| cbl_path.strip_prefix(r).ok())
@@ -174,11 +208,13 @@ pub fn parse_cobol_and_copybooks(
 
         let logical = normalize_cobol_lines(&decoded.text);
         let program_id = extract_program_id(&logical).unwrap_or(fallback_prog);
-        let sym_id = format!("cobol::program::{program_id}");
+        let qualified_name = format!("cobol::program::{program_id}");
+        let sym_id = format!("file::{rel}::{qualified_name}");
 
         let copy_refs = extract_copy_directives(&logical);
         let mut imports = Vec::new();
         let mut has_missing_copy = false;
+        let mut has_ambiguous_copy = false;
         for (copy_name, line_no) in &copy_refs {
             let target_id = format!("cobol::copybook::{copy_name}");
             imports.push(target_id);
@@ -195,13 +231,23 @@ pub fn parse_cobol_and_copybooks(
                         "Copybook '{copy_name}' referenciado via COPY na linha {line_no} não foi encontrado nos diretórios analisados."
                     ),
                 });
+            } else if copybook_fields_by_name[copy_name].len() > 1 {
+                has_ambiguous_copy = true;
+                out.diagnostics.push(AnalysisDiagnostic {
+                    severity: "warning".into(),
+                    code: "AMBIGUOUS_COPYBOOK".into(),
+                    file_path: file_path_str.clone(),
+                    line: *line_no,
+                    column: 1,
+                    message: format!("COPY '{copy_name}' corresponde a mais de um copybook; a ordem de bibliotecas não é conhecida."),
+                });
             }
         }
 
         let mut fields = extract_cobol_data_items(&logical);
         // Include resolved copybook fields when not already duplicated so contracts are inspectable
         for (copy_name, _) in &copy_refs {
-            if let Some(cpy_fields) = copybook_fields_by_name.get(copy_name) {
+            if let Some([cpy_fields]) = copybook_fields_by_name.get(copy_name).map(Vec::as_slice) {
                 for cf in cpy_fields {
                     if !fields.iter().any(|existing| existing.name == cf.name) {
                         fields.push(cf.clone());
@@ -221,8 +267,8 @@ pub fn parse_cobol_and_copybooks(
             "SERVICE"
         };
 
-        let status = if has_missing_copy { "partial" } else { "complete" };
-        if has_missing_copy {
+        let status = if has_missing_copy || has_ambiguous_copy { "partial" } else { "complete" };
+        if has_missing_copy || has_ambiguous_copy {
             out.partial_count += 1;
         } else {
             out.complete_count += 1;
@@ -234,7 +280,7 @@ pub fn parse_cobol_and_copybooks(
             project_name: project_name.to_string(),
             language: "cobol".into(),
             module_name: Some("cobol".into()),
-            qualified_name: sym_id,
+            qualified_name,
             enclosing_symbol_id: None,
             package_name: "COBOL".into(),
             name: program_id,
@@ -245,6 +291,9 @@ pub fn parse_cobol_and_copybooks(
             superclass: None,
             implements: Vec::new(),
             imports,
+            source_facts: copy_refs.iter().map(|(name, line)| SourceFact {
+                text: name.clone(), line: *line, kind: "cobol_copy".into(),
+            }).collect(),
             file_path: file_path_str.clone(),
             start_line: 1,
             end_line: lines_count.max(1),
@@ -261,8 +310,8 @@ pub fn parse_cobol_and_copybooks(
             language: "cobol".into(),
             status: status.into(),
             encoding: decoded.encoding.into(),
-            reason: if has_missing_copy {
-                Some("um ou mais copybooks ausentes".into())
+            reason: if has_missing_copy || has_ambiguous_copy {
+                Some("um ou mais copybooks ausentes ou ambíguos".into())
             } else {
                 None
             },
@@ -270,7 +319,9 @@ pub fn parse_cobol_and_copybooks(
         });
     }
 
-    out
+    if is_cancelled() { return None; }
+    if total > 0 { on_progress(total, total); }
+    if is_cancelled() { None } else { Some(out) }
 }
 
 /// Normalizes both fixed-format (cols 1-6 seq, col 7 indicator, cols 8-72 code) and free-format COBOL.
@@ -844,7 +895,9 @@ fn extract_procedure_callables(
             start_column: 1,
             end_column: 1,
             http_method: None,
+            http_methods: Vec::new(),
             route_path: None,
+            route_paths: Vec::new(),
             soap_operation: None,
             calls,
             throws: Vec::new(),
@@ -898,6 +951,22 @@ fn parse_exec_cics_target(block: &str) -> Option<(String, bool, Option<String>)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_cobol_parse_discards_partial_results() {
+        let cancelled = std::cell::Cell::new(false);
+        let updates = std::cell::RefCell::new(Vec::new());
+        let files = [PathBuf::from("missing-one.cpy"), PathBuf::from("missing-two.cpy")];
+        let result = parse_cobol_and_copybooks_with_progress("test", None, &[], &files,
+            &|| cancelled.get(), &|done, total| { updates.borrow_mut().push((done, total)); if done == 1 { cancelled.set(true); } });
+        assert!(result.is_none());
+        assert_eq!(*updates.borrow(), vec![(0, 2), (1, 2)]);
+        let complete_updates = std::cell::RefCell::new(Vec::new());
+        let output = parse_cobol_and_copybooks_with_progress("test", None, &[files[1].clone()], &[files[0].clone()],
+            &|| false, &|done, total| complete_updates.borrow_mut().push((done, total))).unwrap();
+        assert_eq!(output.failed_count, 2);
+        assert_eq!(*complete_updates.borrow(), vec![(0, 2), (1, 2), (2, 2)]);
+    }
 
     #[test]
     fn parses_fixed_format_cobol_copybooks_perform_call_cics_and_sql() {

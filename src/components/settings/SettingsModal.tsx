@@ -285,7 +285,7 @@ export function SettingsModal() {
             {section === "indexing" && (
               <div className="space-y-4">
                 <label className="flex items-start justify-between gap-4 rounded-xl border border-line bg-field p-3.5"><span><span className="block text-[12.5px] font-semibold text-ink">Verificar alterações locais</span><span className="mt-1 block text-[11.5px] text-ink-2">Compara arquivos relevantes a cada 30 segundos enquanto o ambiente está aberto. A atualização da análise é manual.</span></span><input type="checkbox" className="mt-1 h-4 w-4" checked={monitoringEnabled} onChange={e => setMonitoringEnabled(e.target.checked)} /></label>
-                <label className="block text-[12px] text-ink">Pastas adicionais a ignorar<textarea className="input mt-2 !h-20" value={excludedDirectories} onChange={e => setExcludedDirectories(e.target.value)} placeholder="Uma pasta por linha, por exemplo: generated" /></label>
+                <label className="block text-[12px] text-ink">Pastas adicionais a ignorar<textarea className="input mt-2 !h-20" value={excludedDirectories} onChange={e => setExcludedDirectories(e.target.value)} placeholder="Uma pasta por linha: generated ou modulo/src/generated" /></label>
                 <p className="m-0 text-[11px] text-ink-2">Use nomes de pastas, sem caminhos. Aplicado ao adicionar ou reindexar projetos; não altera os arquivos originais. Os diretórios padrão abaixo continuam excluídos.</p>
                 <div className="flex items-start justify-between gap-4 rounded-xl border border-line bg-field p-3.5">
                   <div>

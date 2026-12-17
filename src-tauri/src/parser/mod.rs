@@ -8,6 +8,7 @@ use crate::models::{
 };
 use crate::scanner::read_source_resilient;
 use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use tree_sitter::{Node, Parser};
 
@@ -37,14 +38,43 @@ pub fn parse_java_files_with_diagnostics(
     project_root: Option<&Path>,
     files: &[PathBuf],
 ) -> JavaParseOutput {
-    let per_file: Vec<SingleFileParse> = files
-        .par_iter()
-        .map(|path| parse_single_java_file(project_name, project_root, path))
-        .collect();
+    parse_java_files_cancellable(project_name, project_root, files, &|| false)
+        .expect("análise sem solicitação de cancelamento")
+}
 
+pub fn parse_java_files_cancellable(
+    project_name: &str,
+    project_root: Option<&Path>,
+    files: &[PathBuf],
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Option<JavaParseOutput> {
+    parse_java_files_cancellable_with_progress(project_name, project_root, files, cancelled, &|_, _| {})
+}
+
+pub fn parse_java_files_cancellable_with_progress(
+    project_name: &str,
+    project_root: Option<&Path>,
+    files: &[PathBuf],
+    cancelled: &(impl Fn() -> bool + Sync),
+    on_progress: &(impl Fn(usize, usize) + Sync),
+) -> Option<JavaParseOutput> {
+    let parallelism = std::thread::available_parallelism().map(usize::from).unwrap_or(1).min(4);
+    parse_java_files_with_budget(project_name, project_root, files, cancelled, on_progress, parallelism, 64 * 1024 * 1024)
+}
+
+fn parse_java_files_with_budget(
+    project_name: &str,
+    project_root: Option<&Path>,
+    files: &[PathBuf],
+    cancelled: &(impl Fn() -> bool + Sync),
+    on_progress: &(impl Fn(usize, usize) + Sync),
+    max_parallel_files: usize,
+    max_batch_bytes: u64,
+) -> Option<JavaParseOutput> {
+    if cancelled() { return None; }
     let mut out = JavaParseOutput {
         symbols: Vec::new(),
-        inventory: Vec::with_capacity(per_file.len()),
+        inventory: Vec::with_capacity(files.len()),
         diagnostics: Vec::new(),
         complete_count: 0,
         partial_count: 0,
@@ -52,21 +82,60 @@ pub fn parse_java_files_with_diagnostics(
         encoding_fallbacks: 0,
     };
 
-    for item in per_file {
-        if item.used_encoding_fallback {
-            out.encoding_fallbacks += 1;
+    let mut start = 0;
+    on_progress(0, files.len());
+    while start < files.len() {
+        if cancelled() { return None; }
+        let end = java_batch_end(files, start, max_parallel_files, max_batch_bytes, |path| {
+            std::fs::metadata(path).map(|m| m.len()).unwrap_or(max_batch_bytes.max(1))
+        });
+        let per_file: Option<Vec<SingleFileParse>> = files[start..end].par_iter().map(|path| {
+            if cancelled() { None } else { Some(parse_single_java_file(project_name, project_root, path)) }
+        }).collect();
+        for item in per_file? {
+            if cancelled() { return None; }
+            if item.used_encoding_fallback { out.encoding_fallbacks += 1; }
+            match item.inventory.status.as_str() {
+                "complete" => out.complete_count += 1,
+                "partial" => out.partial_count += 1,
+                _ => out.failed_count += 1,
+            }
+            out.symbols.extend(item.symbols);
+            out.inventory.push(item.inventory);
+            out.diagnostics.extend(item.diagnostics);
         }
-        match item.inventory.status.as_str() {
-            "complete" => out.complete_count += 1,
-            "partial" => out.partial_count += 1,
-            _ => out.failed_count += 1,
-        }
-        out.symbols.extend(item.symbols);
-        out.inventory.push(item.inventory);
-        out.diagnostics.extend(item.diagnostics);
+        start = end;
+        on_progress(start, files.len());
     }
 
-    out
+    let mut qualified_counts = HashMap::<&str, usize>::new();
+    for symbol in &out.symbols { *qualified_counts.entry(&symbol.qualified_name).or_default() += 1; }
+    for symbol in &out.symbols {
+        if qualified_counts.get(symbol.qualified_name.as_str()).copied().unwrap_or(0) > 1 {
+            out.diagnostics.push(AnalysisDiagnostic {
+                severity: "warning".into(), code: "DUPLICATE_QUALIFIED_TYPE".into(),
+                file_path: symbol.file_path.clone(), line: symbol.start_line, column: symbol.start_column,
+                message: format!("Tipo '{}' também foi declarado em outro local; a resolução depende do contexto dos módulos.", symbol.qualified_name),
+            });
+        }
+    }
+    if cancelled() { None } else { Some(out) }
+}
+
+// Large or inaccessible files get their own batch; no input is omitted.
+fn java_batch_end(files: &[PathBuf], start: usize, max_files: usize, max_bytes: u64, size: impl Fn(&Path) -> u64) -> usize {
+    let mut end = start;
+    let mut total = 0u64;
+    let max_files = max_files.max(1);
+    let max_bytes = max_bytes.max(1);
+    while end < files.len() && end - start < max_files {
+        let bytes = size(&files[end]);
+        if end > start && total.saturating_add(bytes) > max_bytes { break; }
+        total = total.saturating_add(bytes);
+        end += 1;
+        if total >= max_bytes { break; }
+    }
+    end
 }
 
 fn derive_module_name(project_root: Option<&Path>, file_path: &Path) -> Option<String> {
@@ -226,12 +295,13 @@ fn parse_single_java_file(
         package_name: &package_name,
         imports: &imports,
         file_path_str: &file_path_str,
+        relative_path: &rel_path,
         source,
         bytes,
         file_parse_status: status,
     };
 
-    collect_type_declarations(root, &ctx, None, None, &mut symbols);
+    collect_type_declarations(root, &ctx, None, None, &mut symbols, &mut HashSet::new());
 
     SingleFileParse {
         symbols,
@@ -259,6 +329,7 @@ struct FileExtractContext<'a> {
     package_name: &'a str,
     imports: &'a [String],
     file_path_str: &'a str,
+    relative_path: &'a str,
     source: &'a str,
     bytes: &'a [u8],
     file_parse_status: &'a str,
@@ -311,6 +382,7 @@ fn collect_type_declarations(
     enclosing_id: Option<&str>,
     enclosing_display_name: Option<&str>,
     out: &mut Vec<SymbolRecord>,
+    seen_ids: &mut HashSet<String>,
 ) {
     let mut cursor = container.walk();
     for child in container.children(&mut cursor) {
@@ -320,18 +392,19 @@ fn collect_type_declarations(
                     Some(parent_disp) => format!("{parent_disp}.{simple_name}"),
                     None => simple_name.to_string(),
                 };
-                let id = match enclosing_id {
+                let base_id = match enclosing_id {
                     Some(parent_id) => format!("{parent_id}${simple_name}"),
-                    None if ctx.package_name.is_empty() => simple_name.to_string(),
-                    None => format!("{}.{simple_name}", ctx.package_name),
+                    None if ctx.package_name.is_empty() => format!("file::{}::{simple_name}", ctx.relative_path),
+                    None => format!("file::{}::{}.{simple_name}", ctx.relative_path, ctx.package_name),
                 };
+                let id = unique_java_id(base_id, child, seen_ids);
                 let qualified_name = if ctx.package_name.is_empty() {
                     display_name.clone()
                 } else {
                     format!("{}.{}", ctx.package_name, display_name)
                 };
                 let (modifiers, annotations) = extract_modifiers_and_annotations(child, ctx.bytes);
-                let class_route_prefix = extract_route_from_annotations(&annotations);
+                let class_route_prefix = extract_routes_with_constants(&annotations, &HashMap::new());
                 let node_text = child.utf8_text(ctx.bytes).unwrap_or(ctx.source);
                 let stereotype =
                     classify_stereotype(rec_kind, &display_name, &annotations, node_text);
@@ -341,7 +414,8 @@ fn collect_type_declarations(
                     ctx.bytes,
                     &id,
                     simple_name,
-                    class_route_prefix.as_deref(),
+                    &class_route_prefix,
+                    &HashMap::new(),
                 );
                 out.push(SymbolRecord {
                     id: id.clone(),
@@ -360,6 +434,7 @@ fn collect_type_declarations(
                     superclass: extract_superclass(child, ctx.bytes),
                     implements: extract_implements(child, ctx.bytes),
                     imports: ctx.imports.to_vec(),
+                    source_facts: Vec::new(),
                     file_path: ctx.file_path_str.to_string(),
                     start_line: child.start_position().row + 1,
                     end_line: child.end_position().row + 1,
@@ -369,7 +444,7 @@ fn collect_type_declarations(
                     fields,
                     methods,
                 });
-                collect_type_declarations(child, ctx, Some(&id), Some(&display_name), out);
+                collect_type_declarations(child, ctx, Some(&id), Some(&display_name), out, seen_ids);
             } else {
                 collect_type_declarations(
                     child,
@@ -377,6 +452,7 @@ fn collect_type_declarations(
                     enclosing_id,
                     enclosing_display_name,
                     out,
+                    seen_ids,
                 );
             }
             continue;
@@ -407,11 +483,12 @@ fn collect_type_declarations(
             None => simple_name.to_string(),
         };
 
-        let id = match enclosing_id {
+        let base_id = match enclosing_id {
             Some(parent_id) => format!("{parent_id}${simple_name}"),
-            None if ctx.package_name.is_empty() => simple_name.to_string(),
-            None => format!("{}.{simple_name}", ctx.package_name),
+            None if ctx.package_name.is_empty() => format!("file::{}::{simple_name}", ctx.relative_path),
+            None => format!("file::{}::{}.{simple_name}", ctx.relative_path, ctx.package_name),
         };
+        let id = unique_java_id(base_id, child, seen_ids);
 
         let qualified_name = if ctx.package_name.is_empty() {
             display_name.clone()
@@ -425,7 +502,9 @@ fn collect_type_declarations(
             effective_modifiers.push("record".into());
         }
 
-        let class_route_prefix = extract_route_from_annotations(&annotations);
+        let route_constants = child.child_by_field_name("body")
+            .map(|body| extract_route_constants(body, ctx.bytes)).unwrap_or_default();
+        let class_route_prefix = extract_routes_with_constants(&annotations, &route_constants);
         let superclass = extract_superclass(child, ctx.bytes);
         let implements = extract_implements(child, ctx.bytes);
         let node_text = child.utf8_text(ctx.bytes).unwrap_or(ctx.source);
@@ -462,7 +541,8 @@ fn collect_type_declarations(
                 ctx.bytes,
                 &id,
                 simple_name,
-                class_route_prefix.as_deref(),
+                &class_route_prefix,
+                &route_constants,
             );
         }
 
@@ -489,6 +569,7 @@ fn collect_type_declarations(
             superclass,
             implements,
             imports: ctx.imports.to_vec(),
+            source_facts: Vec::new(),
             file_path: ctx.file_path_str.to_string(),
             start_line: child.start_position().row + 1,
             end_line: child.end_position().row + 1,
@@ -501,14 +582,25 @@ fn collect_type_declarations(
 
         // Recurse into body (and enum_body_declarations) for nested/inner types
         if let Some(body) = child.child_by_field_name("body") {
-            collect_type_declarations(body, ctx, Some(&id), Some(&display_name), out);
+            collect_type_declarations(body, ctx, Some(&id), Some(&display_name), out, seen_ids);
             let mut b_cur = body.walk();
             for b_child in body.children(&mut b_cur) {
                 if b_child.kind() == "enum_body_declarations" {
-                    collect_type_declarations(b_child, ctx, Some(&id), Some(&display_name), out);
+                    collect_type_declarations(b_child, ctx, Some(&id), Some(&display_name), out, seen_ids);
                 }
             }
         }
+    }
+}
+
+fn unique_java_id(base: String, node: Node<'_>, seen: &mut HashSet<String>) -> String {
+    if seen.insert(base.clone()) { return base; }
+    let pos = node.start_position();
+    let mut ordinal = 0usize;
+    loop {
+        let candidate = format!("duplicate@{}:{}:{}::{base}", pos.row + 1, pos.column + 1, ordinal);
+        if seen.insert(candidate.clone()) { return candidate; }
+        ordinal += 1;
     }
 }
 
@@ -633,10 +725,19 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
     for (idx, ch) in s.char_indices() {
+        if in_string {
+            if escaped { escaped = false; }
+            else if ch == '\\' { escaped = true; }
+            else if ch == '"' { in_string = false; }
+            continue;
+        }
         match ch {
-            '<' | '(' => depth += 1,
-            '>' | ')' => depth = depth.saturating_sub(1),
+            '"' => in_string = true,
+            '<' | '(' | '{' | '[' => depth += 1,
+            '>' | ')' | '}' | ']' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
                 parts.push(&s[start..idx]);
                 start = idx + 1;
@@ -791,7 +892,8 @@ fn extract_callables(
     bytes: &[u8],
     owner_id: &str,
     owner_simple_name: &str,
-    class_route_prefix: Option<&str>,
+    class_route_prefix: &[String],
+    route_constants: &HashMap<String, String>,
 ) -> Vec<MethodSummary> {
     let mut methods = Vec::new();
     let mut cursor = body.walk();
@@ -841,13 +943,19 @@ fn extract_callables(
         );
 
         let (modifiers, annotations) = extract_modifiers_and_annotations(child, bytes);
-        let http_method = detect_http_verb(&annotations);
-        let method_route = extract_route_from_annotations(&annotations);
-        let route_path = if http_method.is_some() || method_route.is_some() {
-            Some(join_routes(class_route_prefix, method_route.as_deref()))
-        } else {
-            None
-        };
+        let http_methods = detect_http_verbs(&annotations);
+        let http_method = http_methods.first().cloned();
+        let method_routes = extract_routes_with_constants(&annotations, route_constants);
+        let mut route_paths = Vec::new();
+        if http_method.is_some() || !method_routes.is_empty() {
+            let prefixes: Vec<Option<&str>> = if class_route_prefix.is_empty() { vec![None] } else { class_route_prefix.iter().map(|s| Some(s.as_str())).collect() };
+            let suffixes: Vec<Option<&str>> = if method_routes.is_empty() { vec![None] } else { method_routes.iter().map(|s| Some(s.as_str())).collect() };
+            for prefix in prefixes { for suffix in &suffixes {
+                let path = join_routes(prefix, *suffix);
+                if !route_paths.contains(&path) { route_paths.push(path); }
+            } }
+        }
+        let route_path = route_paths.first().cloned();
 
         let soap_operation = annotations
             .iter()
@@ -937,7 +1045,9 @@ fn extract_callables(
             start_column: child.start_position().column + 1,
             end_column: child.end_position().column + 1,
             http_method,
+            http_methods,
             route_path,
+            route_paths,
             soap_operation,
             calls,
             throws,
@@ -964,19 +1074,6 @@ fn extract_callables(
 #[inline]
 fn exception_type_clean(raw: &str) -> String {
     raw.split('<').next().unwrap_or(raw).trim().to_string()
-}
-
-fn is_noise_method(qualifier: Option<&str>, _method_name: &str) -> bool {
-    if let Some(q) = qualifier {
-        let ql = q.to_ascii_lowercase();
-        if matches!(
-            ql.as_str(),
-            "log" | "logger" | "system.out" | "system.err" | "string" | "objects"
-        ) {
-            return true;
-        }
-    }
-    false
 }
 
 fn extract_call_args(args_node: Option<Node<'_>>, bytes: &[u8]) -> (Vec<String>, Vec<String>) {
@@ -1099,23 +1196,20 @@ fn walk_method_body(
                         })
                         .filter(|s| !s.is_empty());
 
-                    let noise = is_noise_method(qualifier.as_deref(), m_name);
-                    if !noise {
-                        let (arg_literals, arguments) =
-                            extract_call_args(node.child_by_field_name("arguments"), bytes);
-                        calls.push(MethodCallSite {
-                            qualifier: qualifier.clone(),
-                            method_name: m_name.trim().to_string(),
-                            arg_literals,
-                            arguments,
-                            condition: active_if_condition.map(String::from),
-                            line: node.start_position().row + 1,
-                            column: node.start_position().column + 1,
-                            call_kind: call_kind.into(),
-                            chained_from: if is_chained { qualifier } else { None },
-                            is_noise: false,
-                        });
-                    }
+                    let (arg_literals, arguments) =
+                        extract_call_args(node.child_by_field_name("arguments"), bytes);
+                    calls.push(MethodCallSite {
+                        qualifier: qualifier.clone(),
+                        method_name: m_name.trim().to_string(),
+                        arg_literals,
+                        arguments,
+                        condition: active_if_condition.map(String::from),
+                        line: node.start_position().row + 1,
+                        column: node.start_position().column + 1,
+                        call_kind: call_kind.into(),
+                        chained_from: if is_chained { qualifier } else { None },
+                        is_noise: false,
+                    });
                 }
             }
             return;
@@ -1271,58 +1365,152 @@ pub fn detect_sql_tables(literal: &str) -> Vec<String> {
     tables
 }
 
-fn detect_http_verb(annotations: &[String]) -> Option<String> {
+fn detect_http_verbs(annotations: &[String]) -> Vec<String> {
+    let mut verbs = Vec::<String>::new();
     for ann in annotations {
-        if ann.starts_with("@GET")
-            || ann.contains("GetMapping")
-            || ann.contains("RequestMethod.GET")
-        {
-            return Some("GET".into());
-        }
-        if ann.starts_with("@POST")
-            || ann.contains("PostMapping")
-            || ann.contains("RequestMethod.POST")
-        {
-            return Some("POST".into());
-        }
-        if ann.starts_with("@PUT")
-            || ann.contains("PutMapping")
-            || ann.contains("RequestMethod.PUT")
-        {
-            return Some("PUT".into());
-        }
-        if ann.starts_with("@PATCH")
-            || ann.contains("PatchMapping")
-            || ann.contains("RequestMethod.PATCH")
-        {
-            return Some("PATCH".into());
-        }
-        if ann.starts_with("@DELETE")
-            || ann.contains("DeleteMapping")
-            || ann.contains("RequestMethod.DELETE")
-        {
-            return Some("DELETE".into());
-        }
-        if ann.contains("RequestMapping") {
-            return Some("REQUEST".into());
-        }
+        let text = ann.trim().trim_start_matches('@');
+        let (raw_name, args) = text.split_once('(').map_or((text, ""), |(name, rest)| (name, rest.strip_suffix(')').unwrap_or(rest)));
+        let name = raw_name.rsplit('.').next().unwrap_or(raw_name);
+        let mut found: Vec<String> = match name {
+            "GET" | "GetMapping" => vec!["GET".into()],
+            "POST" | "PostMapping" => vec!["POST".into()],
+            "PUT" | "PutMapping" => vec!["PUT".into()],
+            "PATCH" | "PatchMapping" => vec!["PATCH".into()],
+            "DELETE" | "DeleteMapping" => vec!["DELETE".into()],
+            "HEAD" => vec!["HEAD".into()],
+            "OPTIONS" => vec!["OPTIONS".into()],
+            "RequestMapping" => {
+                let method_arg = split_top_level_commas(args).into_iter().find_map(|arg| {
+                    let (key, value) = arg.split_once('=')?;
+                    (key.trim() == "method").then_some(value.trim())
+                });
+                match method_arg {
+                    None => vec!["REQUEST".into()],
+                    Some(raw) => {
+                        let inner = raw.strip_prefix('{').and_then(|s| s.strip_suffix('}')).unwrap_or(raw);
+                        let mut list = Vec::new();
+                        for item in split_top_level_commas(inner) {
+                            let value = item.trim();
+                            if value.is_empty() { continue; }
+                            let verb = value.rsplit_once("RequestMethod.").map(|(prefix, v)| (prefix, v));
+                            match verb {
+                                Some((prefix, v)) if (prefix.is_empty() || prefix.ends_with('.')) && matches!(v, "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS" | "TRACE") => list.push(v.to_string()),
+                                _ => list.push("{método não resolvido}".into()),
+                            }
+                        }
+                        if list.is_empty() { list.push("REQUEST".into()); }
+                        list
+                    }
+                }
+            }
+            _ => Vec::new(),
+        };
+        for verb in found.drain(..) { if !verbs.contains(&verb) { verbs.push(verb); } }
     }
-    None
+    verbs
 }
 
 fn extract_route_from_annotations(annotations: &[String]) -> Option<String> {
+    extract_routes_with_constants(annotations, &HashMap::new()).into_iter().next()
+}
+
+fn extract_routes_with_constants(annotations: &[String], constants: &HashMap<String, String>) -> Vec<String> {
     for ann in annotations {
-        if ann.contains("Path") || ann.contains("Mapping") {
-            if let Some(first_quote) = ann.find('"') {
-                if let Some(second_quote) = ann[first_quote + 1..].find('"') {
-                    return Some(
-                        ann[first_quote + 1..first_quote + 1 + second_quote].to_string(),
-                    );
+        let Some((raw_name, rest)) = ann.trim().trim_start_matches('@').split_once('(') else { continue; };
+        let name = raw_name.rsplit('.').next().unwrap_or(raw_name);
+        if !matches!(name, "Path" | "RequestMapping" | "GetMapping" | "PostMapping" | "PutMapping" | "PatchMapping" | "DeleteMapping") { continue; }
+        let args = rest.strip_suffix(')').unwrap_or(rest).trim();
+        for arg in split_top_level_commas(args) {
+            let arg = arg.trim();
+            let value = if arg.starts_with('"') { arg } else if let Some((key, value)) = arg.split_once('=') {
+                if !matches!(key.trim(), "value" | "path") { continue; }
+                value.trim()
+            } else { arg };
+            if value.is_empty() { continue; }
+            let values = if value.starts_with('{') && value.ends_with('}') {
+                split_top_level_commas(&value[1..value.len()-1])
+            } else { vec![value] };
+            let mut routes = Vec::new();
+            for value in values {
+                if value.trim().is_empty() { continue; }
+                let route = evaluate_route_expression(value, constants).unwrap_or_else(|| "{caminho não resolvido}".to_string());
+                if !routes.contains(&route) { routes.push(route); }
+            }
+            return routes;
+        }
+    }
+    Vec::new()
+}
+
+// Only literal strings and constants declared in this class are resolved. Anything
+// depending on imports, methods, arrays, or unsupported Java escapes stays unknown.
+fn evaluate_route_expression(expression: &str, constants: &HashMap<String, String>) -> Option<String> {
+    let mut chars = expression.chars().peekable();
+    let mut output = String::new();
+    let mut need_term = true;
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() { chars.next(); continue; }
+        if !need_term {
+            if c != '+' { return None; }
+            chars.next(); need_term = true; continue;
+        }
+        if c == '"' {
+            chars.next();
+            let mut closed = false;
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => { closed = true; break; }
+                    '\\' => output.push(match chars.next()? {
+                        '"' => '"', '\\' => '\\', 'n' => '\n', 'r' => '\r', 't' => '\t', 'b' => '\u{0008}', 'f' => '\u{000c}', _ => return None,
+                    }),
+                    '\n' | '\r' => return None,
+                    _ => output.push(c),
+                }
+            }
+            if !closed { return None; }
+        } else if c.is_ascii_alphabetic() || c == '_' || c == '$' {
+            let mut name = String::new();
+            while let Some(&ch) = chars.peek() {
+                if ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' { name.push(ch); chars.next(); } else { break; }
+            }
+            output.push_str(constants.get(&name)?);
+        } else { return None; }
+        need_term = false;
+    }
+    if need_term { None } else { Some(output) }
+}
+
+fn extract_route_constants(body: Node<'_>, bytes: &[u8]) -> HashMap<String, String> {
+    let mut declarations = Vec::new();
+    let mut cursor = body.walk();
+    for field in body.named_children(&mut cursor).filter(|n| n.kind() == "field_declaration") {
+        let (modifiers, _) = extract_modifiers_and_annotations(field, bytes);
+        if !modifiers.iter().any(|m| m == "static") || !modifiers.iter().any(|m| m == "final") { continue; }
+        let field_type = field.child_by_field_name("type").and_then(|n| n.utf8_text(bytes).ok()).unwrap_or("");
+        if !matches!(field_type, "String" | "java.lang.String") { continue; }
+        let mut inner = field.walk();
+        for variable in field.named_children(&mut inner).filter(|n| n.kind() == "variable_declarator") {
+            if let (Some(name), Some(value)) = (variable.child_by_field_name("name"), variable.child_by_field_name("value")) {
+                if let (Ok(name), Ok(value)) = (name.utf8_text(bytes), value.utf8_text(bytes)) {
+                    declarations.push((name.to_string(), value.to_string()));
                 }
             }
         }
     }
-    None
+    let mut counts = HashMap::<String, usize>::new();
+    for (name, _) in &declarations { *counts.entry(name.clone()).or_default() += 1; }
+    let mut resolved = HashMap::new();
+    for _ in 0..declarations.len() {
+        let mut progress = false;
+        for (name, value) in &declarations {
+            if counts[name] != 1 || resolved.contains_key(name) { continue; }
+            if let Some(value) = evaluate_route_expression(value, &resolved) {
+                resolved.insert(name.clone(), value); progress = true;
+            }
+        }
+        if !progress { break; }
+    }
+    resolved
 }
 
 fn join_routes(prefix: Option<&str>, suffix: Option<&str>) -> String {
@@ -1537,6 +1725,45 @@ mod reform_tests {
     use super::*;
 
     #[test]
+    fn bounded_batches_preserve_all_files_and_equivalent_results() {
+        let paths: Vec<_> = ["10", "30", "150", "20", "90"].iter().map(PathBuf::from).collect();
+        let size = |path: &Path| path.to_str().unwrap().parse::<u64>().unwrap();
+        assert_eq!(java_batch_end(&paths, 0, 4, 100, size), 2);
+        assert_eq!(java_batch_end(&paths, 2, 4, 100, size), 3, "Arquivo acima do orçamento deve ser processado sozinho");
+        assert_eq!(java_batch_end(&paths, 3, 4, 100, size), 4);
+        assert_eq!(java_batch_end(&paths, 0, 0, 0, size), 1, "Limites mínimos ainda precisam avançar");
+
+        let suffix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("grapho-batches-{suffix}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut files = Vec::new();
+        for n in 0..5 {
+            let file = root.join(format!("Type{n}.java"));
+            std::fs::write(&file, format!("package sample; class Type{n} {{ void work() {{}} }}")).unwrap();
+            files.push(file);
+        }
+        let single = parse_java_files_with_budget("test", Some(&root), &files, &|| false, &|_, _| {}, 1, 1).unwrap();
+        let updates = std::sync::Mutex::new(Vec::new());
+        let batched = parse_java_files_with_budget("test", Some(&root), &files, &|| false, &|done, total| updates.lock().unwrap().push((done, total)), 4, 1024 * 1024).unwrap();
+        assert_eq!(single.complete_count, files.len());
+        assert_eq!(batched.complete_count, files.len());
+        assert_eq!(serde_json::to_string(&single.symbols).unwrap(), serde_json::to_string(&batched.symbols).unwrap());
+        assert_eq!(serde_json::to_string(&single.inventory).unwrap(), serde_json::to_string(&batched.inventory).unwrap());
+        assert_eq!(*updates.lock().unwrap(), vec![(0, 5), (4, 5), (5, 5)]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cancelled_java_parse_does_not_return_partial_results() {
+        let path = std::env::temp_dir().join(format!("grapho-cancel-{}.java", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&path, "class Example { void action() {} }").unwrap();
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let result = parse_java_files_cancellable("test", None, &[path.clone()], &|| checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2);
+        assert!(result.is_none(), "A análise cancelada não deve publicar resultados parciais");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn extracts_branch_conditions_arguments_and_sql() {
         let source = r#"class Example {
             void run(boolean active, String id) {
@@ -1556,7 +1783,8 @@ mod reform_tests {
             source.as_bytes(),
             "Example",
             "Example",
-            None,
+            &[],
+            &HashMap::new(),
         );
         let method = &methods[0];
         assert_eq!(method.conditions.len(), 1);
@@ -1586,10 +1814,50 @@ mod reform_tests {
             source.as_bytes(),
             "Example",
             "Example",
-            None,
+            &[],
+            &HashMap::new(),
         );
         assert_eq!(methods[0].soap_operation.as_deref(), Some("externalName"));
         assert_eq!(methods[1].http_method.as_deref(), Some("PATCH"));
+    }
+
+    #[test]
+    fn endpoint_route_ignores_media_types_and_preserves_unresolved_expressions() {
+        assert_eq!(extract_route_from_annotations(&["@GetMapping(produces = \"application/json\", path = \"/orders\")".into()]).as_deref(), Some("/orders"));
+        assert_eq!(extract_route_from_annotations(&["@RequestMapping(produces = \"application/json\")".into()]), None);
+        assert_eq!(extract_route_from_annotations(&["@GetMapping(path = API_PREFIX + \"/orders\")".into()]).as_deref(), Some("{caminho não resolvido}"));
+        assert_eq!(extract_routes_with_constants(&["@GetMapping(path = {\"/one\", \"/two\"})".into()], &HashMap::new()), vec!["/one", "/two"]);
+        assert_eq!(extract_route_from_annotations(&["@PathVariable(\"id\")".into()]), None);
+        assert_eq!(extract_route_from_annotations(&["@Path(\"/query?x=y\")".into()]).as_deref(), Some("/query?x=y"));
+        assert_eq!(extract_route_from_annotations(&["@GetMapping(path = \"/a,b\" + \"/items\", produces = \"text/plain\")".into()]).as_deref(), Some("/a,b/items"));
+        assert_eq!(extract_route_from_annotations(&["@GetMapping(path = \"/a\" + Unknown.ROOT)".into()]).as_deref(), Some("{caminho não resolvido}"));
+    }
+
+    #[test]
+    fn resolves_only_proven_local_string_constants_in_endpoint_routes() {
+        let file = std::env::temp_dir().join(format!("grapho-routes-{}.java", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&file, r#"
+            @RequestMapping(BASE)
+            class OrdersController {
+                static final String API = "/api";
+                static final String BASE = API + "/v1";
+                static final String ORDERS = "/orders";
+                static final String LOOP1 = LOOP2, LOOP2 = LOOP1;
+                String mutable = "/not-constant";
+                @GetMapping(path = ORDERS + "/{id}") void byId() {}
+                @PostMapping(path = "/a,b" + "/submit") void submit() {}
+                @GetMapping(path = External.ROUTE) void external() {}
+                @GetMapping(path = mutable) void mutable() {}
+                @GetMapping(path = LOOP1) void looped() {}
+            }
+        "#).unwrap();
+        let parsed = parse_java_files_with_diagnostics("test", None, &[file.clone()]);
+        let class = parsed.symbols.iter().find(|s| s.name == "OrdersController").unwrap();
+        let route = |name: &str| class.methods.iter().find(|m| m.name == name).unwrap().route_path.as_deref().unwrap();
+        assert_eq!(route("byId"), "/api/v1/orders/{id}");
+        assert_eq!(route("submit"), "/api/v1/a,b/submit");
+        for name in ["external", "mutable", "looped"] { assert_eq!(route(name), "/api/v1/{caminho não resolvido}"); }
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]
@@ -1624,23 +1892,23 @@ mod reform_tests {
         assert_eq!(parsed.complete_count, 1);
         assert_eq!(parsed.symbols.len(), 3);
 
-        let outer = parsed.symbols.iter().find(|s| s.id == "br.corp.core.OuterService").unwrap();
+        let outer = parsed.symbols.iter().find(|s| s.qualified_name == "br.corp.core.OuterService").unwrap();
         assert_eq!(outer.fields.len(), 2); // multi-declarator `a, b`
         assert_eq!(outer.methods.len(), 3); // 1 constructor + 2 overloaded `processar`
 
         // Overloads have distinct normalized IDs without collision
-        assert!(outer.methods.iter().any(|m| m.id == "br.corp.core.OuterService#<init>(AuditClient)" && m.callable_kind == "constructor"));
-        let p1 = outer.methods.iter().find(|m| m.id == "br.corp.core.OuterService#processar(String)").unwrap();
-        let p2 = outer.methods.iter().find(|m| m.id == "br.corp.core.OuterService#processar(String,int)").unwrap();
+        assert!(outer.methods.iter().any(|m| m.id.ends_with("br.corp.core.OuterService#<init>(AuditClient)") && m.callable_kind == "constructor"));
+        let p1 = outer.methods.iter().find(|m| m.id.ends_with("br.corp.core.OuterService#processar(String)")).unwrap();
+        let p2 = outer.methods.iter().find(|m| m.id.ends_with("br.corp.core.OuterService#processar(String,int)")).unwrap();
         assert!(p1.local_variables.iter().any(|v| v.name == "exec" && v.declared_type == "Executor"));
         assert!(p1.calls.iter().any(|c| c.call_kind == "constructor" && c.method_name == "FastExecutor"));
         assert!(p2.calls.iter().any(|c| c.method_name == "getExecutor"));
         assert!(p2.calls.iter().any(|c| c.method_name == "rodar" && c.call_kind == "chained" && c.chained_from.as_deref() == Some("factory.getExecutor()")));
 
-        let inner = parsed.symbols.iter().find(|s| s.id == "br.corp.core.OuterService$InnerConfig").unwrap();
-        assert_eq!(inner.enclosing_symbol_id.as_deref(), Some("br.corp.core.OuterService"));
+        let inner = parsed.symbols.iter().find(|s| s.qualified_name == "br.corp.core.OuterService.InnerConfig").unwrap();
+        assert_eq!(inner.enclosing_symbol_id.as_deref(), Some(outer.id.as_str()));
 
-        let rec = parsed.symbols.iter().find(|s| s.id == "br.corp.core.OuterService$CalculoRecord").unwrap();
+        let rec = parsed.symbols.iter().find(|s| s.qualified_name == "br.corp.core.OuterService.CalculoRecord").unwrap();
         assert_eq!(rec.fields.len(), 2);
         assert_eq!(rec.fields[1].field_type, "java.math.BigDecimal");
     }

@@ -36,6 +36,7 @@ import {
   WelcomeBlueprintArt,
 } from "../icons/Illustrations";
 import { SettingsModal } from "../settings/SettingsModal";
+import { CancelIndexButton } from "../shared/CancelIndexButton";
 
 type LauncherSection = "recent" | "environments";
 type ProjectViewMode = "grid" | "list";
@@ -536,6 +537,7 @@ export function EnvironmentLauncher() {
             )}
 
             {/* Primary Header Actions */}
+            {isIndexing && <CancelIndexButton />}
             <button
               type="button"
               disabled={isLoading || isIndexing}

@@ -14,6 +14,7 @@ pub struct ScannedProjectFiles {
     pub technologies: Vec<String>,
     pub group_id: Option<String>,
     pub artifact_id: Option<String>,
+    pub artifact_version: Option<String>,
     pub dependencies: Vec<MavenDependency>,
     pub modules: Vec<String>,
     pub java_files: Vec<PathBuf>,
@@ -74,13 +75,10 @@ pub fn read_source_resilient(path: &Path) -> Result<DecodedSource, String> {
         });
     }
 
-    if let Ok(s) = String::from_utf8(bytes.clone()) {
-        return Ok(DecodedSource {
-            text: s,
-            encoding: "utf-8",
-            used_fallback: false,
-        });
-    }
+    let bytes = match String::from_utf8(bytes) {
+        Ok(text) => return Ok(DecodedSource { text, encoding: "utf-8", used_fallback: false }),
+        Err(err) => err.into_bytes(),
+    };
 
     // Windows-1252 / ISO-8859-1 lossless single-byte mapping common in corporate Java & COBOL
     let mut text = String::with_capacity(bytes.len());
@@ -94,7 +92,7 @@ pub fn read_source_resilient(path: &Path) -> Result<DecodedSource, String> {
     })
 }
 
-fn decode_cp1252_byte(b: u8) -> char {
+pub(crate) fn decode_cp1252_byte(b: u8) -> char {
     match b {
         0x80 => '\u{20AC}',
         0x82 => '\u{201A}',
@@ -127,7 +125,7 @@ fn decode_cp1252_byte(b: u8) -> char {
     }
 }
 
-fn default_ignored_dir_reason(entry: &DirEntry) -> Option<&'static str> {
+pub(crate) fn default_ignored_dir_reason(entry: &DirEntry) -> Option<&'static str> {
     if !entry.file_type().is_dir() {
         return None;
     }
@@ -143,6 +141,25 @@ fn default_ignored_dir_reason(entry: &DirEntry) -> Option<&'static str> {
 
 fn is_ignored_dir(entry: &DirEntry) -> bool {
     default_ignored_dir_reason(entry).is_some()
+}
+
+pub(crate) fn is_user_excluded_dir(entry: &DirEntry, root: &Path, exclusions: &[String]) -> bool {
+    if entry.depth() == 0 || !entry.file_type().is_dir() { return false; }
+    fn normalize(value: &str) -> String {
+        let value = value.trim().replace('\\', "/");
+        let value = value.strip_prefix("./").unwrap_or(&value);
+        value.trim_end_matches('/').to_string()
+    }
+    fn equal(a: &str, b: &str) -> bool {
+        if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b }
+    }
+    let name = entry.file_name().to_string_lossy();
+    let relative = normalize(&entry.path().strip_prefix(root).unwrap_or(entry.path()).to_string_lossy());
+    let absolute = normalize(&entry.path().to_string_lossy());
+    exclusions.iter().any(|exclusion| {
+        let exclusion = normalize(exclusion);
+        !exclusion.is_empty() && ((!exclusion.contains('/') && equal(&exclusion, &name)) || equal(&exclusion, &relative) || equal(&exclusion, &absolute))
+    })
 }
 
 fn is_relevant_fingerprint_file(ext: &str, filename: &str) -> bool {
@@ -175,6 +192,11 @@ fn is_relevant_fingerprint_file(ext: &str, filename: &str) -> bool {
 
 /// A local fingerprint of relevant input bytes; never stores source content.
 pub fn project_fingerprint(root: &Path, excluded_directories: &[String]) -> Result<String, String> {
+    project_fingerprint_cancellable(root, excluded_directories, &|| false)
+}
+
+pub fn project_fingerprint_cancellable(root: &Path, excluded_directories: &[String], is_cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    check_cancelled(is_cancelled)?;
     if !root.is_dir() {
         return Err(format!("Pasta indisponível: {}", root.display()));
     }
@@ -185,12 +207,10 @@ pub fn project_fingerprint(root: &Path, excluded_directories: &[String]) -> Resu
         .filter_entry(|e| {
             e.depth() == 0
                 || (!is_ignored_dir(e)
-                    && !(e.file_type().is_dir()
-                        && excluded_directories
-                            .iter()
-                            .any(|n| e.file_name().to_str() == Some(n.as_str()))))
+                    && !is_user_excluded_dir(e, root, excluded_directories))
         })
     {
+        check_cancelled(is_cancelled)?;
         let entry = entry.map_err(|e| format!("Não foi possível verificar os arquivos: {e}"))?;
         if !entry.file_type().is_file() {
             continue;
@@ -208,12 +228,15 @@ pub fn project_fingerprint(root: &Path, excluded_directories: &[String]) -> Resu
     }
     paths.sort();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // Bump when existing source may produce different indexed facts.
+    "java-call-extraction-v2".hash(&mut hasher);
     let mut excluded = excluded_directories.to_vec();
     excluded.sort();
     excluded.dedup();
     excluded.hash(&mut hasher);
     let mut buffer = [0u8; 16384];
     for path in paths {
+        check_cancelled(is_cancelled)?;
         path.strip_prefix(root)
             .unwrap_or(&path)
             .to_string_lossy()
@@ -221,6 +244,7 @@ pub fn project_fingerprint(root: &Path, excluded_directories: &[String]) -> Resu
         let mut file = std::fs::File::open(&path)
             .map_err(|e| format!("Não foi possível ler {}: {e}", path.display()))?;
         loop {
+            check_cancelled(is_cancelled)?;
             let n = file
                 .read(&mut buffer)
                 .map_err(|e| format!("Não foi possível ler {}: {e}", path.display()))?;
@@ -230,7 +254,12 @@ pub fn project_fingerprint(root: &Path, excluded_directories: &[String]) -> Resu
             hasher.write(&buffer[..n]);
         }
     }
+    check_cancelled(is_cancelled)?;
     Ok(format!("v2:{:016x}", hasher.finish()))
+}
+
+fn check_cancelled(is_cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    if is_cancelled() { Err("Análise cancelada antes de salvar as alterações.".into()) } else { Ok(()) }
 }
 
 fn normalize_java_version(raw: &str) -> Option<String> {
@@ -283,6 +312,15 @@ pub fn scan_project_directory_with_exclusions(
     root_path: &Path,
     excluded_directories: &[String],
 ) -> Result<ScannedProjectFiles, String> {
+    scan_project_directory_cancellable(root_path, excluded_directories, &|| false)
+}
+
+pub fn scan_project_directory_cancellable(
+    root_path: &Path,
+    excluded_directories: &[String],
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<ScannedProjectFiles, String> {
+    check_cancelled(is_cancelled)?;
     if !root_path.exists() || !root_path.is_dir() {
         return Err(format!(
             "Diretorio invalido ou inacessivel: {}",
@@ -321,7 +359,7 @@ pub fn scan_project_directory_with_exclusions(
         None
     };
 
-    let (group_id, artifact_id, pom_name, mut dependencies, pom_java_version, mut modules) =
+    let (group_id, artifact_id, artifact_version, pom_name, mut dependencies, pom_java_version, mut modules) =
         parse_pom_file(&root_path.join("pom.xml"));
 
     let eclipse_name = parse_eclipse_project_name(&root_path.join(".project"));
@@ -365,6 +403,7 @@ pub fn scan_project_directory_with_exclusions(
 
     let mut it = WalkDir::new(root_path).follow_links(false).into_iter();
     while let Some(entry_res) = it.next() {
+        check_cancelled(is_cancelled)?;
         let entry = match entry_res {
             Ok(e) => e,
             Err(err) => {
@@ -395,8 +434,7 @@ pub fn scan_project_directory_with_exclusions(
         };
 
         if entry.depth() > 0 && entry.file_type().is_dir() {
-            let dir_name = entry.file_name().to_str().unwrap_or("");
-            if excluded_directories.iter().any(|ex| ex == dir_name) {
+            if is_user_excluded_dir(&entry, root_path, excluded_directories) {
                 coverage.excluded_files += 1;
                 let rel = entry
                     .path()
@@ -455,7 +493,7 @@ pub fn scan_project_directory_with_exclusions(
         }
 
         if file_name == "pom.xml" && path != root_path.join("pom.xml") {
-            let (_, sub_art, _, sub_deps, sub_ver, sub_mods) = parse_pom_file(path);
+            let (_, sub_art, _, _, sub_deps, sub_ver, sub_mods) = parse_pom_file(path);
             if let Some(mod_id) = sub_art {
                 if !modules.contains(&mod_id) {
                     modules.push(mod_id);
@@ -472,7 +510,8 @@ pub fn scan_project_directory_with_exclusions(
             for d in sub_deps {
                 if !dependencies
                     .iter()
-                    .any(|existing| existing.artifact_id == d.artifact_id)
+                    .any(|existing| existing.group_id == d.group_id && existing.artifact_id == d.artifact_id
+                        && existing.version == d.version && existing.scope == d.scope)
                 {
                     dependencies.push(d);
                 }
@@ -563,6 +602,7 @@ pub fn scan_project_directory_with_exclusions(
     let mut has_spring_boot = false;
     let mut has_spring_core = false;
     for dep in &dependencies {
+        check_cancelled(is_cancelled)?;
         let g = dep.group_id.to_ascii_lowercase();
         let a = dep.artifact_id.to_ascii_lowercase();
         if a.contains("spring-boot") {
@@ -613,6 +653,7 @@ pub fn scan_project_directory_with_exclusions(
 
     // Scan Java imports/markers deterministically using resilient reader
     for jpath in &java_files {
+        check_cancelled(is_cancelled)?;
         if let Ok(decoded) = read_source_resilient(jpath) {
             let content = &decoded.text;
             if content.contains("ECIRequest")
@@ -671,6 +712,7 @@ pub fn scan_project_directory_with_exclusions(
         technologies,
         group_id,
         artifact_id,
+        artifact_version,
         dependencies,
         modules,
         java_files,
@@ -752,15 +794,16 @@ fn parse_pom_file(
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
     Vec<MavenDependency>,
     Option<String>,
     Vec<String>,
 ) {
     let Ok(decoded) = read_source_resilient(pom_path) else {
-        return (None, None, None, Vec::new(), None, Vec::new());
+        return (None, None, None, None, Vec::new(), None, Vec::new());
     };
     let Ok(doc) = roxmltree::Document::parse(&decoded.text) else {
-        return (None, None, None, Vec::new(), None, Vec::new());
+        return (None, None, None, None, Vec::new(), None, Vec::new());
     };
 
     let root = doc.root_element();
@@ -784,6 +827,11 @@ fn parse_pom_file(
     });
 
     let artifact_id = direct_text("artifactId");
+    let raw_version = direct_text("version").or_else(|| {
+        root.children().find(|n| n.has_tag_name("parent"))
+            .and_then(|p| p.children().find(|c| c.has_tag_name("version")))
+            .and_then(|n| n.text()).map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+    });
     let name = direct_text("name");
 
     let mut modules = Vec::new();
@@ -888,7 +936,8 @@ fn parse_pom_file(
         }
     }
 
-    (group_id, artifact_id, name, deps, java_ver, modules)
+    let artifact_version = raw_version.map(|raw| resolve_pom_property(&raw, &properties_map));
+    (group_id, artifact_id, artifact_version, name, deps, java_ver, modules)
 }
 
 fn resolve_pom_property(raw: &str, props: &HashMap<String, String>) -> String {
@@ -904,6 +953,61 @@ fn resolve_pom_property(raw: &str, props: &HashMap<String, String>) -> String {
 #[cfg(test)]
 mod reform_tests {
     use super::*;
+
+    #[test]
+    fn maven_artifact_version_uses_local_properties_or_parent_declaration() {
+        let suffix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("grapho-pom-version-{suffix}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let pom = root.join("pom.xml");
+        std::fs::write(&pom, "<project><groupId>corp</groupId><artifactId>api</artifactId><version>${revision}</version><properties><revision>2.5</revision></properties></project>").unwrap();
+        assert_eq!(parse_pom_file(&pom).2.as_deref(), Some("2.5"));
+        std::fs::write(&pom, "<project><parent><groupId>corp</groupId><artifactId>parent</artifactId><version>3.0</version></parent><artifactId>api</artifactId></project>").unwrap();
+        assert_eq!(parse_pom_file(&pom).2.as_deref(), Some("3.0"));
+        std::fs::write(&pom, "<project><groupId>corp</groupId><artifactId>api</artifactId><version>${external.version}</version></project>").unwrap();
+        assert_eq!(parse_pom_file(&pom).2.as_deref(), Some("${external.version}"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn multimodule_dependencies_with_same_artifact_keep_distinct_coordinates() {
+        let suffix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("grapho-maven-deps-{suffix}"));
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        let pom = |group: &str, version: &str| format!("<project><groupId>corp</groupId><artifactId>module</artifactId><dependencies><dependency><groupId>{group}</groupId><artifactId>shared</artifactId><version>{version}</version></dependency></dependencies></project>");
+        std::fs::write(root.join("pom.xml"), pom("a", "1")).unwrap();
+        std::fs::write(root.join("child/pom.xml"), pom("b", "2")).unwrap();
+        let scanned = scan_project_directory_with_exclusions(&root, &[]).unwrap();
+        assert_eq!(scanned.dependencies.len(), 2);
+        assert!(scanned.dependencies.iter().any(|dep| dep.group_id == "a" && dep.version.as_deref() == Some("1")));
+        assert!(scanned.dependencies.iter().any(|dep| dep.group_id == "b" && dep.version.as_deref() == Some("2")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn discovery_and_fingerprint_stop_without_returning_partial_results() {
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("grapho-cancel-scan-{suffix}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Large.java"), vec![b'a'; 65536]).unwrap();
+
+        let scan_checks = std::cell::Cell::new(0);
+        let scan = scan_project_directory_cancellable(&root, &[], &|| {
+            scan_checks.set(scan_checks.get() + 1);
+            scan_checks.get() > 2
+        });
+        assert!(scan.err().unwrap().contains("cancelada"));
+
+        let fingerprint_checks = std::cell::Cell::new(0);
+        let fingerprint = project_fingerprint_cancellable(&root, &[], &|| {
+            fingerprint_checks.set(fingerprint_checks.get() + 1);
+            fingerprint_checks.get() > 5
+        });
+        assert!(fingerprint.unwrap_err().contains("cancelada"));
+        assert_eq!(fingerprint_checks.get(), 6);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn custom_exclusions_preserve_default_filters_and_source_files() {
         let suffix = std::time::SystemTime::now()
@@ -923,6 +1027,29 @@ mod reform_tests {
             std::fs::read_to_string(root.join("generated/Example.java")).unwrap(),
             "class Example {}"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn path_exclusion_is_consistent_for_discovery_fingerprint_and_text_search() {
+        let suffix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("grapho-path-exclusion-{suffix}"));
+        for module in ["a", "b"] {
+            let dir = root.join(module).join("generated");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("Example.java"), format!("class Example {{ // target-{module}\n}} ")).unwrap();
+        }
+        let excluded = vec!["a\\generated".into()];
+        let result = scan_project_directory_with_exclusions(&root, &excluded).unwrap();
+        assert_eq!(result.java_files.len(), 1);
+        assert!(result.java_files[0].ends_with(root.join("b/generated/Example.java")));
+        assert!(result.inventory.iter().any(|entry| entry.status == "excluded" && entry.relative_path.replace('\\', "/") == "a/generated"));
+        let before = project_fingerprint(&root, &excluded).unwrap();
+        std::fs::write(root.join("a/generated/Example.java"), "class Changed {} ").unwrap();
+        assert_eq!(before, project_fingerprint(&root, &excluded).unwrap());
+        let hits = crate::text_search::search(&[(1, "test".into(), root.clone())], "target", &excluded, 10, || false);
+        assert_eq!(hits.matches.len(), 1);
+        assert!(hits.matches[0].relative_path.replace('\\', "/").starts_with("b/generated/"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

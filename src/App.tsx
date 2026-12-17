@@ -22,7 +22,9 @@ import {
 import { EnvironmentLauncher } from "./components/environments/EnvironmentLauncher";
 import { EnvironmentProjectsView } from "./components/environments/EnvironmentProjectsView";
 import { ArchitectureView } from "./components/views/ArchitectureView";
+import { ArchitectureOverview } from "./components/views/ArchitectureOverview";
 import { EntrypointsCatalogView } from "./components/views/EntrypointsCatalogView";
+import { EntrypointsOverview } from "./components/views/EntrypointsOverview";
 import { ExecutionFlowView } from "./components/views/ExecutionFlowView";
 import { LayersView } from "./components/views/LayersView";
 import { ClassAnatomyView } from "./components/views/ClassAnatomyView";
@@ -37,6 +39,8 @@ import { SymbolIcon } from "./components/icons/SymbolIcon";
 import { useWorkspaceStore } from "./stores/useWorkspaceStore";
 import type { WorkspaceTab } from "./types/grapho";
 import { isTauriRuntime } from "./lib/tauriClient";
+import { CancelIndexButton } from "./components/shared/CancelIndexButton";
+import { findMethodByReference } from "./lib/flowModel";
 
 function useResize(initial: number, min: number, max: number, dir: 1 | -1) {
   const [width, setWidth] = useState(initial);
@@ -73,6 +77,9 @@ function ResizeHandle({ onMouseDown }: { onMouseDown: (e: React.MouseEvent) => v
 export function App() {
   const loadEnvironments = useWorkspaceStore((s) => s.loadEnvironments);
   const activeSnapshot = useWorkspaceStore((s) => s.activeSnapshot);
+  const projectionError = useWorkspaceStore((s) => s.projectionError);
+  const projectionLoading = useWorkspaceStore((s) => s.projectionLoading);
+  const loadProjection = useWorkspaceStore((s) => s.loadProjection);
   const activeTab = useWorkspaceStore((s) => s.activeTab);
   const leftPanelOpen = useWorkspaceStore((s) => s.leftPanelOpen);
   const rightPanelOpen = useWorkspaceStore((s) => s.rightPanelOpen);
@@ -109,6 +116,10 @@ export function App() {
   }, [loadEnvironments]);
 
   useEffect(() => {
+    if (activeSnapshot?.partial && activeTab !== "projects" && activeTab !== "entrypoints" && activeTab !== "systems" && !projectionLoading && !projectionError) void loadProjection();
+  }, [activeSnapshot, activeTab, projectionLoading, projectionError, loadProjection]);
+
+  useEffect(() => {
     if (!activeSnapshot || !monitoringEnabled || !isTauriRuntime()) return;
     void checkFreshness();
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") void checkFreshness(); }, 30000);
@@ -136,6 +147,7 @@ export function App() {
 
   const { environment, projects, symbols } = activeSnapshot;
   const selectedSymbol = symbols.find((s) => s.id === selectedSymbolId) ?? null;
+  const selectedMethod = selectedSymbol ? findMethodByReference(selectedSymbol, selectedMethodName) : null;
   const selectedProject = selectedSymbol
     ? projects.find((p) => p.id === selectedSymbol.projectId) ?? null
     : null;
@@ -144,13 +156,23 @@ export function App() {
   const tabs: { id: WorkspaceTab; label: string; icon: typeof Network; color: string }[] = [
     { id: "projects", label: `Projetos (${projects.length})`, icon: FolderKanban, color: "amber" },
     { id: "systems", label: "Arquitetura", icon: Network, color: "sky" },
-    { id: "entrypoints", label: "Entradas", icon: Waypoints, color: "jade" },
+    { id: "entrypoints", label: "Contratos", icon: Waypoints, color: "jade" },
     { id: "flow", label: "Fluxos", icon: GitFork, color: "teal" },
     { id: "class-diagram", label: "Classes", icon: Orbit, color: "orchid" },
     { id: "layers", label: "Camadas", icon: Layers, color: "violet" },
   ];
 
   const renderCenterView = () => {
+    if (activeSnapshot.partial && activeTab === "entrypoints") return <EntrypointsOverview />;
+    if (activeSnapshot.partial && activeTab === "systems") return <ArchitectureOverview />;
+    if (activeSnapshot.partial && activeTab !== "projects") {
+      return <div className="flex h-full items-center justify-center p-8 text-center" role="status">
+        <div><p className="text-[14px] font-semibold text-ink">{projectionError ? "Não foi possível carregar as visões" : "Preparando as visões do ambiente…"}</p>
+          <p className="mt-2 text-[12px] text-ink-2">{projectionError ? projectionError : "Você já pode consultar projetos e pesquisar elementos enquanto os dados são carregados."}</p>
+          {projectionError && <button type="button" className="btn mt-3" onClick={() => void loadProjection()}>Tentar novamente</button>}
+        </div>
+      </div>;
+    }
     switch (activeTab) {
       case "systems":
         return <ArchitectureView />;
@@ -241,15 +263,14 @@ export function App() {
             <span className="workspace-search-shortcut chip !h-4 !px-1 !text-[9.5px]">Ctrl+K</span>
           </button>
 
-          <button
+          {isIndexing ? <CancelIndexButton /> : <button
             type="button"
             className="btn btn-primary"
             onClick={promptAndAddProject}
-            disabled={isIndexing}
           >
             <FolderPlus size={15} strokeWidth={1.8} />
-            {isIndexing ? "Indexando..." : "Adicionar projeto"}
-          </button>
+            Adicionar projeto
+          </button>}
 
           <button
             type="button"
@@ -298,14 +319,18 @@ export function App() {
         </div>
       )}
 
+      {activeSnapshot.partial && <div className="px-2 text-[11px] text-ink-2" role="status">
+        {projectionError ? "Visão completa indisponível; resumos e busca continuam acessíveis." : projectionLoading ? "Carregando a visão completa; resumos e busca continuam acessíveis." : "Resumos e busca disponíveis; a visão completa será carregada quando solicitada."}
+      </div>}
+
       <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-2 text-[11px] text-ink-2" aria-label="Localização atual">
         <span>Visão:</span><strong className="text-ink">{tabs.find(tab => tab.id === activeTab)?.label}</strong>
         <ChevronRight size={12} aria-hidden="true" /><span>Projetos:</span><strong className="max-w-48 truncate text-ink">{projects.find(project => project.id === filterProjectId)?.name ?? "Todos"}</strong>
-        {selectedSymbol && <><ChevronRight size={12} aria-hidden="true" /><span>Seleção:</span><strong className="max-w-56 truncate text-ink">{selectedSymbol.name}{selectedMethodName ? ` · ${selectedMethodName}()` : ""}</strong></>}
+        {selectedSymbol && <><ChevronRight size={12} aria-hidden="true" /><span>Seleção:</span><strong className="max-w-56 truncate text-ink">{selectedSymbol.name}{selectedMethod ? ` · ${selectedMethod.signature || `${selectedMethod.name}()`}` : ""}</strong></>}
       </div>
       {/* Workbench */}
       <div className="relative flex min-h-0 flex-1">
-        {leftPanelOpen && (
+        {leftPanelOpen && !activeSnapshot.partial && (
           <>
             <Sidebar width={leftWidth} />
             <ResizeHandle onMouseDown={startLeft} />
@@ -317,7 +342,7 @@ export function App() {
           {renderCenterView()}
         </main>
 
-        {rightPanelOpen && (
+        {rightPanelOpen && !activeSnapshot.partial && (
           <>
             <ResizeHandle onMouseDown={startRight} />
             <InspectorDrawer width={rightWidth} />
@@ -350,11 +375,11 @@ export function App() {
               <ChevronRight size={13} className="shrink-0 text-ink-3" />
               <SymbolIcon kind={selectedSymbol.kind} size={15} />
               <span className="truncate text-ink">{selectedSymbol.name}</span>
-              {selectedMethodName && (
+              {selectedMethod && (
                 <>
                   <ChevronRight size={13} className="shrink-0 text-ink-3" />
                   <SymbolIcon kind="Method" size={15} />
-                  <span className="truncate font-mono text-ink">{selectedMethodName}()</span>
+                  <span className="truncate font-mono text-ink">{selectedMethod.signature || `${selectedMethod.name}()`}</span>
                 </>
               )}
             </>

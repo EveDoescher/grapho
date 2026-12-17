@@ -13,11 +13,12 @@ import {
   X,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
-import { apiOpenInEditor, apiReadSymbolSource } from "../../lib/tauriClient";
+import { apiGetSymbolDetails, apiOpenInEditor, apiReadSymbolSource, isTauriRuntime } from "../../lib/tauriClient";
 import { useEditorsStore } from "../../stores/useEditorsStore";
 import { EditorIcon } from "../settings/EditorSettings";
 import {
   getEndpointsUsingSymbol,
+  findMethodByReference,
   getSymbolCallers,
   getSymbolDependencies,
   indexSymbols,
@@ -31,7 +32,7 @@ import { CodeViewer } from "../shared/CodeViewer";
 import { BoundaryIcon, RoleBadge } from "../icons/EnvIcons";
 import { LanguageIcon, languageLabel } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
-import type { EvidenceKind, InspectorTab, ResolutionState, Stereotype } from "../../types/grapho";
+import type { EdgeRecord, EvidenceKind, InspectorTab, RelationOccurrence, ResolutionState, Stereotype } from "../../types/grapho";
 
 function resolutionStateLabel(state?: ResolutionState, runtimeDependent?: boolean): string {
   switch (state) {
@@ -105,7 +106,7 @@ export function InspectorDrawer({ width }: { width: number }) {
     ? snapshot?.projects.find((p) => p.id === sym.projectId) ?? null
     : null;
   const activeMethod =
-    sym?.methods.find((m) => m.name === selectedMethodName) ?? null;
+    sym ? findMethodByReference(sym, selectedMethodName) : null;
   const symbolIndex = useMemo(() => snapshot ? indexSymbols(snapshot) : null, [snapshot]);
   const ownEntries = useMemo(() => snapshot && sym && symbolIndex
     ? listEntryPoints(snapshot, symbolIndex).filter(ep => ep.symbol.id === sym.id && (!activeMethod || ep.method.id === activeMethod.id))
@@ -118,6 +119,23 @@ export function InspectorDrawer({ width }: { width: number }) {
   const [sourceLoading, setSourceLoading] = useState(false);
   const [sourceScope, setSourceScope] = useState<"method" | "class" | "file">("method");
   const [sourceSearch, setSourceSearch] = useState("");
+  const [occurrenceDetails, setOccurrenceDetails] = useState<RelationOccurrence[] | null>(null);
+  const [occurrenceError, setOccurrenceError] = useState("");
+  const [occurrenceLoading, setOccurrenceLoading] = useState(false);
+  const [edgeDetails, setEdgeDetails] = useState<EdgeRecord[] | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setOccurrenceDetails(null); setOccurrenceError(""); setOccurrenceLoading(false); setEdgeDetails(null);
+    if (!snapshot || !sym || inspectorTab !== "contract" || !isTauriRuntime()) return () => { active = false; };
+    setOccurrenceLoading(true);
+    if (snapshot.indexRevision == null) { setOccurrenceLoading(false); setOccurrenceError("Versão da análise indisponível. Reabra o ambiente."); return () => { active = false; }; }
+    apiGetSymbolDetails(snapshot.environment.id, sym.id, snapshot.indexRevision)
+      .then(details => { if (active) { setOccurrenceDetails(details.occurrences); setEdgeDetails(details.edges); } })
+      .catch(error => { if (active) setOccurrenceError(String(error)); })
+      .finally(() => { if (active) setOccurrenceLoading(false); });
+    return () => { active = false; };
+  }, [snapshot, sym, inspectorTab]);
 
   const { callers, dependencies, relatedEndpoints } = useMemo(() => {
     if (!snapshot || !sym || !symbolIndex) {
@@ -187,8 +205,8 @@ export function InspectorDrawer({ width }: { width: number }) {
 
   const symbolOccurrences = useMemo(() => {
     if (!snapshot?.occurrences || !sym) return [];
-    return snapshot.occurrences.filter((o) => o.sourceSymbolId === sym.id);
-  }, [snapshot, sym]);
+    return occurrenceDetails ?? snapshot.occurrences.filter((o) => o.sourceSymbolId === sym.id);
+  }, [snapshot, sym, occurrenceDetails]);
 
   return (
     <aside
@@ -343,7 +361,7 @@ export function InspectorDrawer({ width }: { width: number }) {
                 </section>
                 <section className="space-y-2 border-t border-line pt-3">
                   <h3 className="m-0 text-[13px] font-semibold text-ink">Onde conferir</h3>
-                  <div className="flex flex-wrap gap-2"><button type="button" className="btn" onClick={() => setInspectorTab("source")}><Code2 size={13} /> Ver código · linha {activeMethod?.startLine ?? sym.startLine}</button><button type="button" className="btn" onClick={() => focusSymbolInTab(sym.id, "class-diagram", activeMethod?.name ?? null)}>Ver classe</button>{activeMethod && <button type="button" className="btn" onClick={() => focusSymbolInTab(sym.id, "flow", activeMethod.name)}>Ver fluxo</button>}</div>
+                  <div className="flex flex-wrap gap-2"><button type="button" className="btn" onClick={() => setInspectorTab("source")}><Code2 size={13} /> Ver código · linha {activeMethod?.startLine ?? sym.startLine}</button><button type="button" className="btn" onClick={() => focusSymbolInTab(sym.id, "class-diagram", activeMethod?.id ?? null)}>Ver classe</button>{activeMethod && <button type="button" className="btn" onClick={() => focusSymbolInTab(sym.id, "flow", activeMethod.id)}>Ver fluxo</button>}</div>
                 </section>
                 <details className="border-t border-line pt-3"><summary className="cursor-pointer text-[12px] font-semibold text-ink">Detalhes encontrados no código</summary><div className="space-y-4 pt-3">
                 {/* Active method highlight */}
@@ -375,17 +393,22 @@ export function InspectorDrawer({ width }: { width: number }) {
                 )}
 
                 {activeMethod && <section className="space-y-2">
+                  {occurrenceLoading && <p className="text-[11px] text-ink-2" role="status">Carregando evidências das chamadas…</p>}
+                  {occurrenceError && <p className="text-[11px] text-ink-2" role="status">Não foi possível carregar as evidências detalhadas: {occurrenceError}</p>}
                   <details open><summary className="cursor-pointer text-[12px] font-semibold text-ink">Chamadas no código ({activeMethod.calls.length})</summary>
                     {activeMethod.calls.length === 0 && <p className="text-[11px] text-ink-2">Nenhuma chamada extraída neste método.</p>}
                     {activeMethod.calls.map((call, i) => {
                       const occ = symbolOccurrences.find(o =>
-                        (o.sourceCallableId === activeMethod.id || o.sourceMethod === activeMethod.name)
+                        (o.sourceCallableId ? o.sourceCallableId === activeMethod.id : findMethodByReference(sym, o.sourceMethod)?.id === activeMethod.id)
                         && o.line === call.line
                         && (o.targetName === call.methodName || call.argLiterals.includes(o.targetName))
                       );
                       const target = snapshot && symbolIndex ? resolveCallTarget(snapshot, symbolIndex, sym, activeMethod, call) : null;
                       const candidates = snapshot && symbolIndex && !target ? possibleDispatchTargets(snapshot, symbolIndex, sym, activeMethod, call) : [];
-                      const primaryEv = occ?.evidences?.[0] ?? target?.evidences?.[0];
+                      const detailedEdge = target && edgeDetails?.find(edge => edge.sourceId === target.sourceId && edge.targetId === target.targetId
+                        && edge.edgeKind === target.edgeKind && edge.sourceCallableId === target.sourceCallableId
+                        && edge.targetCallableId === target.targetCallableId && edge.sourceMethod === target.sourceMethod && edge.targetMethod === target.targetMethod);
+                      const primaryEv = occ?.evidences?.[0] ?? detailedEdge?.evidences?.[0] ?? target?.evidences?.[0];
                       const runtimeDep = primaryEv?.runtimeDependent ?? target?.runtimeDependent ?? (candidates.length > 0);
                       const stateText = occ
                         ? resolutionStateLabel(occ.resolutionState, runtimeDep)
@@ -395,7 +418,7 @@ export function InspectorDrawer({ width }: { width: number }) {
                       return <div key={i} className="border-b border-line py-2 text-[11px]">
                         <div className="break-all font-mono text-ink">{call.qualifier ? call.qualifier + "." : ""}{call.methodName}()</div>
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-ink-2"><span>L{call.line} · {stateText}</span>
-                        {target && <button className="btn !h-6" onClick={() => focusSymbolInTab(target.targetId, "flow", target.targetMethod)}>Aprofundar</button>}</div>
+                        {target && <button className="btn !h-6" onClick={() => focusSymbolInTab(target.targetId, "flow", target.targetCallableId ?? target.targetMethod)}>Aprofundar</button>}</div>
                         {primaryEv && (
                           <div className="mt-1 break-words font-mono text-[10.5px] text-ink-3">
                             Evidência: {evidenceKindLabel(primaryEv.kind)} ({primaryEv.rule}) · {primaryEv.detail}
@@ -435,7 +458,7 @@ export function InspectorDrawer({ width }: { width: number }) {
                           key={ep.key}
                           type="button"
                           onClick={() =>
-                            focusSymbolInTab(ep.symbol.id, "flow", ep.method.name)
+                            focusSymbolInTab(ep.symbol.id, "flow", ep.method.id)
                           }
                           className="row flex w-full items-center justify-between gap-2 border border-line px-2.5 py-1.5 text-left"
                         >
@@ -606,7 +629,7 @@ export function InspectorDrawer({ width }: { width: number }) {
                     {sym.methods.map((m) => (
                       <div
                         key={m.id}
-                        aria-selected={m.name === selectedMethodName}
+                        aria-selected={activeMethod?.id === m.id}
                         className="row border border-line p-2.5"
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -627,7 +650,7 @@ export function InspectorDrawer({ width }: { width: number }) {
                               type="button"
                               className="btn !h-6 !px-2 !text-[11px]"
                               title="Rastrear fluxo a partir deste metodo"
-                              onClick={() => focusSymbolInTab(sym.id, "flow", m.name)}
+                              onClick={() => focusSymbolInTab(sym.id, "flow", m.id)}
                             >
                               <GitFork
                                 size={13}
@@ -687,7 +710,7 @@ export function InspectorDrawer({ width }: { width: number }) {
                   snippet={source}
                   highlightStart={activeMethod?.startLine}
                   highlightEnd={activeMethod?.endLine}
-                  parameterNames={activeMethod?.parameters.map(parameter => parseParam(parameter).name).filter(Boolean)}
+                  parameterNames={activeMethod?.parameters.map((parameter, i) => parseParam(parameter, activeMethod.typedParameters?.[i]).name).filter(Boolean)}
                   search={sourceSearch}
                   onSearchChange={value => { setSourceSearch(value); if (value) setSourceScope("file"); }}
                 />

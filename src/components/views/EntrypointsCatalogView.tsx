@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useState } from "react";
+import { EnumValues } from "../shared/EnumValues";
 import {
   Background,
   BackgroundVariant,
@@ -15,19 +16,20 @@ import {
 } from "@xyflow/react";
 import ELK from "elkjs/lib/elk.bundled.js";
 import {
-  ChevronDown,
-  ChevronRight,
   Code2,
   FileJson2,
   GitFork,
   ListTree,
   Network,
+  Search,
   Orbit,
   Waypoints,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import {
   buildFieldTree,
+  enumValuesForType,
+  findMethodByReference,
   indexSymbols,
   listEntryPoints,
   resolveType,
@@ -46,7 +48,8 @@ import {
   LABEL_CLEARANCE,
 } from "../../lib/edgeRouting";
 import { PayloadStudioPanel } from "../payload-studio/PayloadStudioPanel";
-import type { ProjectRecord, SymbolField, SymbolRecord } from "../../types/grapho";
+import { ContractSpecification, contractTestModel, type ContractSide } from "./ContractSpecification";
+import type { ProjectRecord, SymbolRecord } from "../../types/grapho";
 
 const elk = new ELK();
 
@@ -79,7 +82,6 @@ interface ContractEndpointNodeData extends Record<string, unknown> {
   projectName: string;
   language: string;
   languageVersion: string | null;
-  params: { source: string; name: string; type: string }[];
   exceptions: string[];
   onOpenFlow: () => void;
   onOpenCode: () => void;
@@ -93,7 +95,7 @@ const ContractEndpointNode = memo(function ContractEndpointNode({
 
   return (
     <div
-      className="w-[336px] rounded-[20px]"
+      className="w-[336px] rounded-[20px] [overflow-wrap:anywhere]"
       style={{
         background: "var(--island-solid)",
         border: `2px solid ${c}`,
@@ -128,7 +130,7 @@ const ContractEndpointNode = memo(function ContractEndpointNode({
             </span>
           )}
           <span className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-ink-2">
-            Porta &amp; Handler
+            Operação
           </span>
         </div>
 
@@ -146,7 +148,7 @@ const ContractEndpointNode = memo(function ContractEndpointNode({
 
         <div className="rounded-xl border border-line bg-field px-3 py-2">
           <div className="text-[10px] font-semibold uppercase tracking-wide text-ink-3">
-            Metodo Responsavel
+            Método responsável
           </div>
           <div className="mt-0.5 break-words font-mono text-[11.5px] font-semibold text-ink">
             {data.handlerClass}.{data.handlerMethod}()
@@ -155,21 +157,6 @@ const ContractEndpointNode = memo(function ContractEndpointNode({
             {data.projectName}
           </div>
         </div>
-
-        {data.params.length > 0 && (
-          <div className="space-y-1">
-            <div className="font-mono text-[10px] font-semibold uppercase text-ink-3">
-              Parametros de Rota / Query / Header
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {data.params.map((p, i) => (
-                <span key={i} className="chip">
-                  [{p.source}] {p.name}: {simpleType(p.type)}
-                </span>
-              ))}
-            </div>
-          </div>
-        )}
 
         {data.exceptions.length > 0 && (
           <div className="flex flex-wrap gap-1">
@@ -227,7 +214,10 @@ interface ContractSchemaNodeData extends Record<string, unknown> {
   role: "request" | "response" | "nested";
   typeName: string;
   symbol: SymbolRecord | null;
-  fields: SymbolField[];
+  fields: FieldNode[];
+  enumPorts?: string[];
+  emptyMessage: string;
+  details?: string;
   onInspectClass?: () => void;
   onOpenPayloadStudio?: () => void;
 }
@@ -244,16 +234,14 @@ const ContractSchemaNode = memo(function ContractSchemaNode({
   const c = `var(--c-${accent})`;
   const roleLabel =
     data.role === "request"
-      ? "Payload de Entrada (Request)"
+      ? "Entrada · requisição"
       : data.role === "response"
-      ? "Payload de Saida (Response)"
-      : data.symbol?.kind === "Enum"
-      ? "Enum Vinculado"
-      : "Objeto Aninhado (Sub-DTO)";
+      ? "Saída · resposta"
+      : "Tipo de campo · objeto aninhado";
 
   return (
     <div
-      className="w-[318px] rounded-2xl"
+      className="w-[318px] rounded-2xl [overflow-wrap:anywhere]"
       style={{
         background: "var(--island-solid)",
         border: `1.5px solid color-mix(in srgb, ${c} 48%, var(--line-strong))`,
@@ -276,30 +264,29 @@ const ContractSchemaNode = memo(function ContractSchemaNode({
         <div className="font-mono text-[9.5px] font-bold uppercase tracking-wider" style={{ color: c }}>
           {roleLabel}
         </div>
-        <div className="mt-1 flex items-center gap-2">
+        <div className="mt-1 flex min-w-0 items-center gap-2">
           <SymbolIcon kind={data.symbol?.kind ?? "Class"} size={17} />
-          <span className="break-words font-mono text-[12.5px] font-bold text-ink">
+          <span className="min-w-0 font-mono text-[12.5px] font-bold text-ink" title={data.typeName}>
             {data.typeName}
           </span>
         </div>
+        {data.details && <div className="mt-1 text-[11px] text-ink-2">{data.details}</div>}
       </div>
 
       <div className="p-3">
         {data.fields.length === 0 ? (
           <div className="py-1 font-mono text-[11px] text-ink-3">
-            {data.symbol
-              ? "Estrutura sem campos declarados."
-              : "Tipo primitivo ou externo ao workspace."}
+            {data.emptyMessage}
           </div>
         ) : (
           <div className="space-y-1">
             {data.fields.slice(0, 10).map((f) => (
               <div
                 key={f.name}
-                className="flex items-center justify-between gap-2 rounded-md bg-field px-2 py-1 font-mono text-[11px]"
+                className="min-w-0 rounded-md bg-field px-2 py-1 font-mono text-[11px]"
               >
-                <div className="min-w-0 break-all text-ink">
-                  <span>{f.name}</span>
+                <div className="flex justify-between gap-2">
+                  <span className="min-w-0 truncate text-ink" title={f.name}>{f.name}
                   {f.required && (
                     <span
                       className="ml-1 font-bold"
@@ -308,15 +295,12 @@ const ContractSchemaNode = memo(function ContractSchemaNode({
                     >
                       *
                     </span>
-                  )}
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5 text-[10.5px]">
-                  <span style={{ color: c }}>{simpleType(f.fieldType)}</span>
+                  )}</span>
+                  <span className="min-w-0 max-w-[48%] truncate text-[10.5px]" title={f.type} style={{ color: f.enumDeclaredValues ? "var(--c-violet)" : c }}>
+                    {f.enumDeclaredValues && "Enum · "}{simpleType(f.type)}
                   {f.maxLength !== null && (
-                    <span className="text-[9.5px] text-ink-3">
-                      ({f.maxLength})
-                    </span>
-                  )}
+                    <span className="ml-1 text-[9.5px] text-ink-3">({f.maxLength})</span>
+                  )}</span>
                 </div>
               </div>
             ))}
@@ -367,13 +351,47 @@ const ContractSchemaNode = memo(function ContractSchemaNode({
         position={Position.Right}
         style={{ width: 8, height: 8, background: c, border: "2px solid var(--island-solid)" }}
       />
+      {data.enumPorts?.map((id, index, ports) => (
+        <Handle key={id} id={id} type="source" position={Position.Bottom} isConnectable={false}
+          style={{ left: `${(index + 1) * 100 / (ports.length + 1)}%`, background: "var(--c-violet)" }} />
+      ))}
     </div>
   );
+});
+
+interface ContractEnumData extends Record<string, unknown> {
+  name: string;
+  qualifiedName: string;
+  side: "entrada" | "saída";
+  uses: Set<string>;
+  values: string[];
+  onInspect: () => void;
+}
+
+const ENUM_CARD_WIDTH = 244;
+const ENUM_CARD_GAP = 24;
+
+const ContractEnumNode = memo(function ContractEnumNode({ data }: NodeProps<Node<ContractEnumData, "contractEnum">>) {
+  return <div className="rounded-2xl border border-dashed bg-island-solid p-3 [overflow-wrap:anywhere]"
+    style={{ width: ENUM_CARD_WIDTH, borderColor: "var(--c-violet)", boxShadow: "var(--shadow-island)" }}>
+    <Handle type="target" position={Position.Top} isConnectable={false} style={{ background: "var(--c-violet)" }} />
+    <div className="text-[10px] font-semibold uppercase text-[var(--c-violet)]">Enum · tipo da {data.side}</div>
+    <div className="mt-1 flex items-center gap-2">
+      <SymbolIcon kind="Enum" size={16} />
+      <button type="button" className="nodrag nopan min-w-0 cursor-pointer text-left font-mono text-[12px] font-bold text-ink hover:underline"
+        title={data.qualifiedName} onClick={data.onInspect}>{data.name}</button>
+    </div>
+    <div className="nowheel mt-2 max-h-32 space-y-2 overflow-y-auto overscroll-contain rounded-lg border border-line bg-field p-2">
+      <div className="text-[11px] text-ink-2">Usado em <span className="font-mono text-ink">{[...data.uses].join(" · ")}</span></div>
+      <EnumValues values={data.values} />
+    </div>
+  </div>;
 });
 
 const CONTRACT_NODE_TYPES = {
   contractEndpoint: ContractEndpointNode,
   contractSchema: ContractSchemaNode,
+  contractEnum: ContractEnumNode,
 };
 
 function ContractCanvasInner({
@@ -400,6 +418,7 @@ function ContractCanvasInner({
   const rawGraph = useMemo(() => {
     const gNodes: (Node & { w: number; h: number })[] = [];
     const gEdges: Edge[] = [];
+    const enumReferences = new Map<string, Map<string, ContractEnumData>>();
 
     const amber = readThemeColor("amber", "#eab04a");
     const jade = readThemeColor("jade", "#43c59a");
@@ -413,15 +432,15 @@ function ContractCanvasInner({
       source: string,
       target: string,
       color: string,
-      label: string
+      label: string,
+      structural = false,
     ): Edge => ({
       id,
       source,
       target,
       type: "smoothstep",
-      animated: true,
       label,
-      style: { stroke: color, strokeWidth: 2 },
+      style: { stroke: color, strokeWidth: structural ? 1.5 : 2, strokeDasharray: structural ? "5 5" : undefined },
       labelStyle: {
         fill: ink,
         fontSize: 10.5,
@@ -435,7 +454,7 @@ function ContractCanvasInner({
         stroke: lineStrong,
         strokeWidth: 1,
       },
-      markerEnd: {
+      markerEnd: structural ? undefined : {
         type: MarkerType.ArrowClosed,
         color,
         width: 16,
@@ -456,166 +475,118 @@ function ContractCanvasInner({
       w: 336,
       h:
         215 +
-        (entry.otherParams.length > 0 ? 48 : 0) +
         (uniqueThrows.length > 0 ? 30 : 0),
       data: {
         protocol: entry.protocol,
-        httpMethod: entry.method.httpMethod,
+        httpMethod: entry.method.httpMethods?.length ? entry.method.httpMethods.join(" | ") : entry.method.httpMethod,
         title: entry.title,
         handlerClass: entry.symbol.name,
         handlerMethod: entry.method.name,
         projectName: entry.symbol.projectName,
         language: proj?.primaryLanguage ?? "java",
         languageVersion: proj?.languageVersion ?? null,
-        params: entry.otherParams,
         exceptions: uniqueThrows,
         onOpenFlow: () =>
-          focusSymbolInTab(entry.symbol.id, "flow", entry.method.name),
+          focusSymbolInTab(entry.symbol.id, "flow", entry.method.id),
         onOpenCode: () => {
-          selectSymbol(entry.symbol.id, entry.method.name);
+          selectSymbol(entry.symbol.id, entry.method.id);
           setInspectorTab("source");
           setRightPanelOpen(true);
         },
       },
     });
 
-    const schemaHeight = (fieldsCount: number, hasButtons: boolean) =>
-      92 + Math.min(10, Math.max(1, fieldsCount)) * 28 + (hasButtons ? 38 : 0);
-
-    // Request DTO + Nested child DTOs feeding left-to-right into Request DTO -> Endpoint
-    if (entry.bodyParam) {
-      const reqSym = entry.bodySymbol;
-      const reqId = "contract-req-root";
-      const reqFields = reqSym?.fields ?? [];
+    const addSchema = (id: string, data: ContractSchemaNodeData) => {
+      const { symbol } = data;
       gNodes.push({
-        id: reqId,
-        type: "contractSchema",
-        position: { x: 0, y: 0 },
-        w: 318,
-        h: schemaHeight(reqFields.length, !!reqSym),
-        data: {
-          role: "request",
-          typeName: simpleType(entry.bodyParam.type),
-          symbol: reqSym,
-          fields: reqFields,
-          onInspectClass: reqSym
-            ? () => focusSymbolInTab(reqSym.id, "class-diagram")
-            : undefined,
-          onOpenPayloadStudio: reqSym ? onSwitchToMass : undefined,
-        },
+        id, type: "contractSchema", position: { x: 0, y: 0 }, w: 318,
+        h: 122 + Math.min(data.fields.length, 10) * 28 + (symbol ? 34 : 0),
+        data: { ...data, onInspectClass: symbol ? () => focusSymbolInTab(symbol.id, "class-diagram") : undefined },
       });
-      gEdges.push(
-        makeEdge(
-          "e::req->ep",
-          reqId,
-          epNodeId,
-          amber,
-          `recebe ${entry.bodyParam.name || "body"}`
-        )
-      );
+    };
 
-      if (reqSym) {
-        const seenNested = new Set<string>([reqSym.id]);
-        for (const f of reqSym.fields) {
-          const childSym = resolveType(idx, f.fieldType, reqSym.projectId);
-          if (!childSym || seenNested.has(childSym.id)) continue;
-          seenNested.add(childSym.id);
-          const childId = `contract-req-nested::${childSym.id}`;
-          gNodes.push({
-            id: childId,
-            type: "contractSchema",
-            position: { x: 0, y: 0 },
-            w: 318,
-            h: schemaHeight(childSym.fields.length, true),
-            data: {
-              role: "nested",
-              typeName: childSym.name,
-              symbol: childSym,
-              fields: childSym.fields,
-              onInspectClass: () =>
-                focusSymbolInTab(childSym.id, "class-diagram"),
-            },
-          });
-          gEdges.push(
-            makeEdge(
-              `e::${childId}->${reqId}`,
-              childId,
-              reqId,
-              violet,
-              `campo ${f.name}`
-            )
-          );
-        }
+    const registerEnum = (source: string, side: ContractEnumData["side"], context: SymbolRecord, type: string, use: string) => {
+      const symbol = resolveType(idx, type, context);
+      const values = enumValuesForType(type, context, symbol);
+      if (!symbol || !values) return;
+      const id = `enum::${source}::${symbol.id}`;
+      let references = enumReferences.get(source);
+      if (!references) {
+        references = new Map();
+        enumReferences.set(source, references);
       }
-    }
-
-    // Response DTO + Nested child DTOs flowing out of Endpoint -> Response DTO -> Nested
-    if (entry.responseType && entry.responseType !== "void") {
-      const resSym = entry.responseSymbol;
-      const resId = "contract-res-root";
-      const resFields = resSym?.fields ?? [];
-      gNodes.push({
-        id: resId,
-        type: "contractSchema",
-        position: { x: 0, y: 0 },
-        w: 318,
-        h: schemaHeight(resFields.length, !!resSym),
-        data: {
-          role: "response",
-          typeName: simpleType(entry.responseType),
-          symbol: resSym,
-          fields: resFields,
-          onInspectClass: resSym
-            ? () => focusSymbolInTab(resSym.id, "class-diagram")
-            : undefined,
-        },
+      const existing = references.get(id);
+      if (existing) {
+        existing.uses.add(use);
+        return;
+      }
+      references.set(id, {
+        name: symbol.name,
+        qualifiedName: [symbol.packageName, symbol.name].filter(Boolean).join("."),
+        side, uses: new Set([use]), values,
+        onInspect: () => focusSymbolInTab(symbol.id, "class-diagram"),
       });
-      gEdges.push(
-        makeEdge(
-          "e::ep->res",
-          epNodeId,
-          resId,
-          jade,
-          `retorna ${simpleType(entry.responseType)}`
-        )
-      );
+    };
 
-      if (resSym) {
-        const seenResNested = new Set<string>([resSym.id]);
-        for (const f of resSym.fields) {
-          const childSym = resolveType(idx, f.fieldType, resSym.projectId);
-          if (!childSym || seenResNested.has(childSym.id)) continue;
-          seenResNested.add(childSym.id);
-          const childId = `contract-res-nested::${childSym.id}`;
-          gNodes.push({
-            id: childId,
-            type: "contractSchema",
-            position: { x: 0, y: 0 },
-            w: 318,
-            h: schemaHeight(childSym.fields.length, true),
-            data: {
-              role: "nested",
-              typeName: childSym.name,
-              symbol: childSym,
-              fields: childSym.fields,
-              onInspectClass: () =>
-                focusSymbolInTab(childSym.id, "class-diagram"),
-            },
-          });
-          gEdges.push(
-            makeEdge(
-              `e::${resId}->${childId}`,
-              resId,
-              childId,
-              violet,
-              `campo ${f.name}`
-            )
-          );
-        }
-      }
+    const schemaFields = (symbol: SymbolRecord | null) =>
+      symbol && symbol.kind !== "Enum" ? buildFieldTree(idx, symbol, 1) : [];
+    const requestId = "contract-req-root";
+    const responseId = "contract-res-root";
+    const parameters = entry.otherParams.map(parameter => ({
+      name: `[${parameter.source}] ${parameter.name}`, type: parameter.type, required: false, maxLength: null, children: [],
+      enumDeclaredValues: enumValuesForType(parameter.type, entry.symbol, resolveType(idx, parameter.type, entry.symbol)),
+    }));
+    addSchema(requestId, {
+      role: "request", typeName: entry.bodyParam?.type ?? "Sem corpo declarado",
+      symbol: entry.bodySymbol,
+      details: entry.bodyParam ? "Tipo do corpo recebido" : undefined,
+      fields: [...parameters, ...schemaFields(entry.bodySymbol)],
+      emptyMessage: entry.bodyParam && enumValuesForType(entry.bodyParam.type, entry.symbol, entry.bodySymbol)
+        ? "Corpo definido pelo enum vinculado."
+        : entry.bodyParam ? "Nenhum campo mapeado para o corpo." : "Nenhum parâmetro de entrada mapeado.",
+      onOpenPayloadStudio: entry.bodySymbol && entry.bodySymbol.kind !== "Enum" ? onSwitchToMass : undefined,
+    });
+    addSchema(responseId, {
+      role: "response", typeName: entry.responseType, symbol: entry.responseSymbol,
+      fields: schemaFields(entry.responseSymbol),
+      emptyMessage: enumValuesForType(entry.responseType, entry.symbol, entry.responseSymbol) ? "Retorno definido pelo enum vinculado."
+        : entry.responseType === "void" ? "O método não declara um valor de retorno." : "Nenhum campo mapeado para o retorno.",
+    });
+    gEdges.push(makeEdge("e::req->ep", requestId, epNodeId, amber, "recebe a requisição"));
+    gEdges.push(makeEdge("e::ep->res", epNodeId, responseId, jade, "retorno declarado"));
+
+    for (const parameter of entry.otherParams) {
+      registerEnum(requestId, "entrada", entry.symbol, parameter.type, `[${parameter.source}] ${parameter.name}`);
     }
+    if (entry.bodyParam) registerEnum(requestId, "entrada", entry.symbol, entry.bodyParam.type, "corpo da requisição");
+    registerEnum(responseId, "saída", entry.symbol, entry.responseType, "tipo de retorno");
 
-    return { gNodes, gEdges };
+    const linkNestedFields = (parentId: string, parent: SymbolRecord | null, side: "entrada" | "saída") => {
+      if (!parent || parent.kind === "Enum") return;
+      const nested = new Map<string, { symbol: SymbolRecord; names: string[] }>();
+      for (const field of parent.fields) {
+        const child = resolveType(idx, field.fieldType, parent);
+        if (child?.kind === "Enum") registerEnum(parentId, side, parent, field.fieldType, field.name);
+        if (!child || child.kind === "Enum" || child.id === parent.id) continue;
+        const existing = nested.get(child.id);
+        if (existing) existing.names.push(field.name);
+        else nested.set(child.id, { symbol: child, names: [field.name] });
+      }
+      for (const { symbol, names } of nested.values()) {
+        const id = `${parentId}::${symbol.id}`;
+        addSchema(id, {
+          role: "nested", symbol, typeName: symbol.name, fields: schemaFields(symbol),
+          details: `Campos da ${side} · ${names.join(" · ")}`, emptyMessage: "Estrutura sem campos declarados.",
+        });
+        for (const field of symbol.fields) registerEnum(id, side, symbol, field.fieldType, field.name);
+        const [source, target] = side === "entrada" ? [id, parentId] : [parentId, id];
+        gEdges.push(makeEdge(`e::${id}`, source, target, violet, "tipo declarado do campo", true));
+      }
+    };
+    linkNestedFields(requestId, entry.bodySymbol, "entrada");
+    linkNestedFields(responseId, entry.responseSymbol, "saída");
+
+    return { gNodes, gEdges, enumReferences, enumColor: violet };
   }, [
     entry,
     idx,
@@ -648,13 +619,36 @@ function ContractCanvasInner({
         rawGraph.gNodes,
         rawGraph.gEdges
       );
-      setNodes(
-        rawGraph.gNodes.map((n) => ({
-          ...n,
-          position: posMap.get(n.id) ?? { x: 0, y: 0 },
-        }))
-      );
-      setEdges(routedEdges);
+      const schemaNodes = rawGraph.gNodes.map(node => ({
+        ...node,
+        position: posMap.get(node.id) ?? { x: 0, y: 0 },
+        data: rawGraph.enumReferences.has(node.id)
+          ? { ...node.data, enumPorts: [...rawGraph.enumReferences.get(node.id)!.keys()] }
+          : node.data,
+      }));
+      const enumNodes: Node<ContractEnumData, "contractEnum">[] = [];
+      const enumEdges: Edge[] = [];
+      const enumTop = Math.max(...schemaNodes.map(node => node.position.y + node.h)) + 52;
+      let nextLeft = 0;
+      // Place type references below the contract, outside the request/response arrows.
+      for (const source of [...schemaNodes].sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y)) {
+        const references = rawGraph.enumReferences.get(source.id);
+        if (!references) continue;
+        const groupWidth = references.size * (ENUM_CARD_WIDTH + ENUM_CARD_GAP) - ENUM_CARD_GAP;
+        let x = Math.max(nextLeft, source.position.x + (source.w - groupWidth) / 2);
+        for (const [id, data] of references) {
+          enumNodes.push({ id, type: "contractEnum", position: { x, y: enumTop }, data });
+          enumEdges.push({
+            id: `e::${id}`, source: source.id, sourceHandle: id, target: id, type: "smoothstep",
+            style: { stroke: rawGraph.enumColor, strokeWidth: 1.5, strokeDasharray: "5 6" },
+            ariaLabel: `${data.name}, tipo de ${[...data.uses].join(", ")} na ${data.side}`,
+          });
+          x += ENUM_CARD_WIDTH + ENUM_CARD_GAP;
+        }
+        nextLeft = x;
+      }
+      setNodes([...schemaNodes, ...enumNodes]);
+      setEdges([...routedEdges, ...enumEdges]);
     };
 
     run();
@@ -688,88 +682,68 @@ function ContractCanvasInner({
   );
 }
 
-/* ============================================================================
-   2. COLLAPSIBLE NESTED SCHEMA TREE ROWS (FOR 60+ LINE PAYLOADS)
-   ============================================================================ */
+const CONTRACT_MODES = [
+  { id: "spec", label: "Especificação", icon: ListTree },
+  { id: "test", label: "Dados de teste", icon: FileJson2 },
+  { id: "map", label: "Mapa do contrato", icon: Network },
+] as const;
 
-function ContractTreeRows({
-  nodes,
-  depth = 0,
-}: {
-  nodes: FieldNode[];
-  depth?: number;
-}) {
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+function ActiveContract({ entry, idx, projectsById }: { entry: EntryPoint; idx: SymbolIndex; projectsById: Map<number, ProjectRecord> }) {
+  const [mode, setMode] = useState<(typeof CONTRACT_MODES)[number]["id"]>("spec");
+  const [testsOpened, setTestsOpened] = useState(false);
+  const [testSide, setTestSide] = useState<ContractSide>(() => contractTestModel(entry, "request") ? "request" : "response");
+  const testTargets = (["request", "response"] as const).flatMap(side => {
+    const symbol = contractTestModel(entry, side);
+    if (!symbol) return [];
+    const label = side === "request" ? "Modelo da requisição" : "Modelo da resposta";
+    const declaredType = side === "request" ? entry.bodyParam?.type : entry.responseType;
+    return [{ side, symbol, label, declaredType }];
+  });
+  const openTests = (side: ContractSide) => {
+    setTestSide(side);
+    setTestsOpened(true);
+    setMode("test");
+  };
 
-  const toggle = (key: string) =>
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-
-  return (
-    <>
-      {nodes.map((n, i) => {
-        const key = `${depth}-${n.name}-${i}`;
-        const hasChildren = n.children.length > 0;
-        const isClosed = collapsed.has(key);
-        return (
-          <div key={key}>
-            <div
-              className="flex items-center justify-between gap-3 border-b border-line px-3 py-1.5 text-[12px] hover:bg-raised"
-              style={{ paddingLeft: 12 + depth * 18 }}
-            >
-              <div className="flex min-w-0 items-center gap-1.5">
-                {hasChildren ? (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-icon !h-5 !w-5"
-                    onClick={() => toggle(key)}
-                  >
-                    {isClosed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                  </button>
-                ) : (
-                  <span className="inline-block w-5 shrink-0" />
-                )}
-                <span className="break-all font-mono font-medium text-ink">
-                  {n.name}
-                </span>
-              </div>
-              <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
-                <span style={{ color: "var(--c-violet)" }}>{n.type}</span>
-                {n.required ? (
-                  <span
-                    className="rounded px-1.5 py-0.5 text-[10px]"
-                    style={{
-                      color: "var(--c-orange)",
-                      background: "color-mix(in srgb, var(--c-orange) 14%, transparent)",
-                    }}
-                  >
-                    obrig.
-                  </span>
-                ) : (
-                  <span className="text-[10px] text-ink-3">opc.</span>
-                )}
-                {n.maxLength !== null && (
-                  <span className="chip">max {n.maxLength}</span>
-                )}
-              </div>
-            </div>
-            {hasChildren && !isClosed && (
-              <ContractTreeRows nodes={n.children} depth={depth + 1} />
-            )}
+  return <>
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line px-4 py-2.5">
+      <div role="group" aria-label="Visões do contrato" className="flex flex-wrap gap-1 rounded-lg border border-line bg-field p-0.5">
+        {CONTRACT_MODES.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={mode === id}
+          onClick={() => id === "test" ? openTests(testSide) : setMode(id)}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-ink-2 aria-pressed:bg-select aria-pressed:text-ink">
+          <Icon size={13} />{label}
+        </button>)}
+      </div>
+      {mode !== "spec" && <span className="min-w-0 font-mono text-[11px] text-ink-2">{entry.title}</span>}
+    </div>
+    {mode === "spec" && <ContractSpecification entry={entry} idx={idx} onTest={openTests} />}
+    {mode === "map" && <div className="min-h-0 flex-1">
+      <ReactFlowProvider>
+        <ContractCanvasInner entry={entry} idx={idx} projectsById={projectsById} onSwitchToMass={() => openTests("request")} />
+      </ReactFlowProvider>
+    </div>}
+    {testsOpened && <div className={mode === "test" ? "min-h-0 flex-1 overflow-y-auto" : "hidden"}>
+      <div className="mx-auto w-full max-w-[1180px] p-4 sm:p-5">
+        {testTargets.length ? <>
+          <div role="group" aria-label="Dados que serão verificados" className="mb-3 flex flex-wrap gap-2">
+            {testTargets.map(target => <button key={target.side} type="button" aria-pressed={testSide === target.side}
+              className="btn aria-pressed:!bg-select" onClick={() => setTestSide(target.side)}>{target.label}</button>)}
           </div>
-        );
-      })}
-    </>
-  );
+          {testTargets.map(target => <section key={target.side} className={target.side === testSide ? "rounded-xl border border-line bg-island-solid" : "hidden"}>
+            <div className="border-b border-line px-3 py-2.5">
+              <h2 className="m-0 text-[13px] font-semibold text-ink">{target.label} · {target.symbol.name}</h2>
+              <p className="m-0 mt-1 text-[11px] text-ink-2">Tipo declarado na operação <code>{target.declaredType}</code>. A verificação usa os campos de <code>{target.symbol.name}</code>.</p>
+            </div>
+            <PayloadStudioPanel symbol={target.symbol} defaultFormat={entry.protocol === "SOAP" ? "xml" : "json"} />
+          </section>)}
+        </> : <div className="rounded-xl border border-line bg-island-solid p-4">
+          <h2 className="m-0 text-[14px] font-semibold text-ink">Nenhum modelo estruturado disponível para teste</h2>
+          <p className="mb-0 mt-1 text-[12px] text-ink-2">A geração e a verificação de JSON e XML usam os campos mapeados do corpo ou do modelo de retorno.</p>
+        </div>}
+      </div>
+    </div>}
+  </>;
 }
-
-/* ============================================================================
-   3. MAIN ENTRYPOINTS & CONTRACTS VIEW
-   ============================================================================ */
 
 export function EntrypointsCatalogView() {
   const snapshot = useWorkspaceStore((s) => s.activeSnapshot);
@@ -777,7 +751,7 @@ export function EntrypointsCatalogView() {
   const selectedSymbolId = useWorkspaceStore((s) => s.selectedSymbolId);
   const selectedMethodName = useWorkspaceStore((s) => s.selectedMethodName);
   const lastEntry = useWorkspaceStore((s) => s.lastEntry);
-  const [detailMode, setDetailMode] = useState<"canvas" | "tree" | "mass">("canvas");
+  const openSearch = useWorkspaceStore((s) => s.setCommandPaletteOpen);
 
   const { entries, idx, projectsById } = useMemo(() => {
     if (!snapshot) {
@@ -794,197 +768,29 @@ export function EntrypointsCatalogView() {
   }, [snapshot]);
 
   const filtered = useMemo(() => entries.filter(ep => filterProjectId === null || ep.symbol.projectId === filterProjectId), [entries, filterProjectId]);
-  const rememberedEntry = lastEntry && snapshot && lastEntry.environmentId === snapshot.environment.id ? filtered.find(entry => entry.symbol.id === lastEntry.symbolId && entry.method.name === lastEntry.methodName) : null;
-  const selectedEntry = filtered.find(entry => entry.symbol.id === selectedSymbolId && (selectedMethodName ? entry.method.name === selectedMethodName : !rememberedEntry));
+  const rememberedEntry = lastEntry && snapshot && lastEntry.environmentId === snapshot.environment.id ? filtered.find(entry => entry.symbol.id === lastEntry.symbolId && findMethodByReference(entry.symbol, lastEntry.methodName)?.id === entry.method.id) : null;
+  const selectedEntry = filtered.find(entry => entry.symbol.id === selectedSymbolId && (selectedMethodName ? findMethodByReference(entry.symbol, selectedMethodName)?.id === entry.method.id : !rememberedEntry));
   const activeEntry = selectedEntry ?? rememberedEntry ?? null;
   useEffect(() => {
-    if (!selectedEntry || !snapshot || (lastEntry?.environmentId === snapshot.environment.id && lastEntry.symbolId === selectedEntry.symbol.id && lastEntry.methodName === selectedEntry.method.name)) return;
-    useWorkspaceStore.setState({ lastEntry: { environmentId: snapshot.environment.id, symbolId: selectedEntry.symbol.id, methodName: selectedEntry.method.name } });
+    if (!selectedEntry || !snapshot || (lastEntry?.environmentId === snapshot.environment.id && lastEntry.symbolId === selectedEntry.symbol.id && lastEntry.methodName === selectedEntry.method.id)) return;
+    useWorkspaceStore.setState({ lastEntry: { environmentId: snapshot.environment.id, symbolId: selectedEntry.symbol.id, methodName: selectedEntry.method.id } });
   }, [selectedEntry, snapshot, lastEntry]);
-
-  const requestTree = useMemo(() => {
-    if (!activeEntry || !activeEntry.bodySymbol || !idx) return [];
-    return buildFieldTree(idx, activeEntry.bodySymbol, 4);
-  }, [activeEntry, idx]);
-
-  const responseTree = useMemo(() => {
-    if (!activeEntry || !activeEntry.responseSymbol || !idx) return [];
-    return buildFieldTree(idx, activeEntry.responseSymbol, 4);
-  }, [activeEntry, idx]);
 
   if (!snapshot || !idx) return null;
 
-  return (
-    <div className="flex h-full flex-col overflow-hidden">
-      {/* Header Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line bg-island-2/70 px-4 py-2.5 select-none">
-        <div className="flex items-center gap-3">
-          <div>
-            <h2 className="m-0 text-[14px] font-semibold text-ink">
-              Entradas e contratos ({filtered.length})
-            </h2>
-            {activeEntry && <p className="m-0 mt-1 truncate text-[11px] text-ink-2">Entrada selecionada: {activeEntry.title}</p>}
-          </div>
-
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="flex rounded-lg border border-line bg-field p-0.5">
-            <button
-              type="button"
-              aria-pressed={detailMode === "canvas"}
-              onClick={() => setDetailMode("canvas")}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium"
-              style={{
-                background: detailMode === "canvas" ? "var(--select)" : "transparent",
-                color: detailMode === "canvas" ? "var(--ink)" : "var(--ink-2)",
-              }}
-            >
-              <Network size={12} />
-              Mapa do Contrato
-            </button>
-            <button
-              type="button"
-              aria-pressed={detailMode === "tree"}
-              onClick={() => setDetailMode("tree")}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium"
-              style={{
-                background: detailMode === "tree" ? "var(--select)" : "transparent",
-                color: detailMode === "tree" ? "var(--ink)" : "var(--ink-2)",
-              }}
-            >
-              <ListTree size={12} />
-              Arvore de Campos
-            </button>
-            <button
-              type="button"
-              aria-pressed={detailMode === "mass"}
-              onClick={() => setDetailMode("mass")}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium"
-              style={{
-                background: detailMode === "mass" ? "var(--select)" : "transparent",
-                color: detailMode === "mass" ? "var(--ink)" : "var(--ink-2)",
-              }}
-            >
-              <FileJson2 size={12} />
-              Gerar e verificar dados de teste
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {filtered.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <Waypoints size={28} strokeWidth={1.5} className="mb-3 text-ink-3" />
-          <div className="text-[13.5px] font-semibold text-ink">
-            Nenhuma porta de entrada encontrada
-          </div>
-          <p className="m-0 mt-1 max-w-[380px] text-[12px] text-ink-2">
-            Adicione um projeto com endpoints REST ou operações SOAP, ou ajuste o filtro de projeto no explorador.
-          </p>
-        </div>
-      ) : !activeEntry ? (
-        <div className="flex flex-1 flex-col items-center justify-center p-8 text-center"><Waypoints size={28} className="mb-3 text-ink-3" /><h3 className="m-0 text-[14px] font-semibold text-ink">Selecione uma entrada</h3><p className="m-0 mt-2 max-w-[360px] text-[12px] text-ink-2">Escolha uma rota HTTP ou operação SOAP no explorador para ver o contrato aqui.</p><button type="button" className="btn mt-4" onClick={() => useWorkspaceStore.getState().setLeftPanelOpen(true)}>Mostrar explorador</button></div>
-      ) : (
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          {/* Right Main Stage */}
-          {activeEntry && (
-            <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-              {detailMode === "canvas" ? (
-                <div className="min-h-0 flex-1">
-                  <ReactFlowProvider>
-                    <ContractCanvasInner
-                      entry={activeEntry}
-                      idx={idx}
-                      projectsById={projectsById}
-                      onSwitchToMass={() => setDetailMode("mass")}
-                    />
-                  </ReactFlowProvider>
-                </div>
-              ) : detailMode === "tree" ? (
-                <div className="flex-1 space-y-5 overflow-y-auto p-5">
-                  <section>
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="panel-title uppercase">
-                        Estrutura de Entrada (Request)
-                      </span>
-                      {activeEntry.bodyParam && (
-                        <span className="chip">{activeEntry.bodyParam.type}</span>
-                      )}
-                    </div>
-
-                    {activeEntry.otherParams.length > 0 && (
-                      <div className="mb-2 flex flex-wrap gap-1.5">
-                        {activeEntry.otherParams.map((p, pIdx) => (
-                          <span key={pIdx} className="chip">
-                            [{p.source}] {p.name}: {p.type}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {requestTree.length > 0 ? (
-                      <div className="overflow-hidden rounded-xl border border-line bg-island-solid">
-                        <ContractTreeRows nodes={requestTree} />
-                      </div>
-                    ) : (
-                      <div className="rounded-xl border border-line bg-island-solid p-3.5 text-[12px] text-ink-3">
-                        {activeEntry.bodyParam
-                          ? `Tipo ${activeEntry.bodyParam.type} nao possui campos mapeados no workspace.`
-                          : "Esta operacao nao recebe um corpo estruturado (DTO)."}
-                      </div>
-                    )}
-                  </section>
-
-                  <section>
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="panel-title uppercase">
-                        Estrutura de Saida (Response)
-                      </span>
-                      <span className="chip">{activeEntry.responseType}</span>
-                    </div>
-
-                    {responseTree.length > 0 ? (
-                      <div className="overflow-hidden rounded-xl border border-line bg-island-solid">
-                        <ContractTreeRows nodes={responseTree} />
-                      </div>
-                    ) : (
-                      <div className="rounded-xl border border-line bg-island-solid p-3.5 text-[12px] text-ink-3">
-                        Retorno direto:{" "}
-                        <span className="font-mono">{activeEntry.responseType}</span>
-                      </div>
-                    )}
-                  </section>
-                </div>
-              ) : activeEntry.bodySymbol ? (
-                <div className="min-h-0 flex-1 overflow-y-auto">
-                  <PayloadStudioPanel
-                    key={activeEntry.bodySymbol.id}
-                    symbol={activeEntry.bodySymbol}
-                  />
-                </div>
-              ) : activeEntry.responseSymbol ? (
-                <div className="min-h-0 flex-1 overflow-y-auto">
-                  <PayloadStudioPanel
-                    key={activeEntry.responseSymbol.id}
-                    symbol={activeEntry.responseSymbol}
-                  />
-                </div>
-              ) : (
-                <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-                  <FileJson2 size={26} className="mb-2 text-ink-3" />
-                  <div className="text-[13px] font-semibold text-ink">
-                    Nenhum DTO estruturado associado a esta operacao
-                  </div>
-                  <p className="m-0 mt-1 max-w-[360px] text-[12px] text-ink-2">
-                    Selecione um endpoint que receba ou retorne um objeto mapeado para gerar exemplos ou verificar dados JSON e XML localmente.
-                  </p>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+  return <div className="flex h-full min-w-0 flex-col overflow-hidden [overflow-wrap:anywhere]">
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line bg-island-2/70 px-4 py-3">
+      <h2 className="m-0 text-[14px] font-semibold text-ink">Contratos <span className="ml-1 font-mono text-[11px] font-medium text-ink-3">{filtered.length}</span></h2>
+      <button type="button" className="btn" onClick={() => openSearch(true, true)}><Search size={13} /> Buscar operação</button>
     </div>
-  );
+    {activeEntry ? <ActiveContract key={`${snapshot.environment.id}:${activeEntry.key}`} entry={activeEntry} idx={idx} projectsById={projectsById} />
+      : <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto p-6 text-center">
+        <Waypoints size={28} className="mb-3 shrink-0 text-ink-3" />
+        <h3 className="m-0 text-[14px] font-semibold text-ink">{filtered.length ? "Selecione uma operação" : "Nenhum contrato encontrado"}</h3>
+        <p className="m-0 mt-2 max-w-[360px] text-[12px] text-ink-2">{filtered.length
+          ? "Escolha uma rota HTTP ou operação SOAP para consultar seus parâmetros, retorno e dados de teste."
+          : "Adicione um projeto com rotas HTTP ou operações SOAP, ou ajuste o filtro de projeto."}</p>
+        {filtered.length > 0 && <button type="button" className="btn mt-4" onClick={() => openSearch(true, true)}>Buscar operação</button>}
+      </div>}
+  </div>;
 }

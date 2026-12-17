@@ -2,8 +2,10 @@ import type {
   EdgeRecord,
   EnvironmentSnapshot,
   MethodSummary,
+  RelationOccurrence,
   Stereotype,
   SymbolRecord,
+  TypedParameter,
 } from "../types/grapho";
 
 /* ---------------------------------------------------------------------------
@@ -16,7 +18,15 @@ export interface SymbolIndex {
   byName: Map<string, SymbolRecord[]>;
   callsByMethod: Map<string, EdgeRecord[]>;
   implementationsByInterface: Map<string, string[]>;
+  occurrencesBySourceLine: Map<string, RelationOccurrence[]>;
+  edgesBySource: Map<string, EdgeRecord[]>;
+  edgesByTarget: Map<string, EdgeRecord[]>;
+  visibleProjects: Map<number, Set<number>>;
+  incomingCalls?: Map<string, string[]>;
+  entryPoints?: EntryPoint[];
 }
+
+const indexCache = new WeakMap<EnvironmentSnapshot, SymbolIndex>();
 
 const BEHAVIORAL_EDGE_KINDS = new Set([
   "CALLS",
@@ -26,10 +36,38 @@ const BEHAVIORAL_EDGE_KINDS = new Set([
 ]);
 
 export function indexSymbols(snapshot: EnvironmentSnapshot): SymbolIndex {
+  const cached = indexCache.get(snapshot);
+  if (cached) return cached;
   const byId = new Map<string, SymbolRecord>();
   const byName = new Map<string, SymbolRecord[]>();
   const callsByMethod = new Map<string, EdgeRecord[]>();
   const implementationsByInterface = new Map<string, string[]>();
+  const occurrencesBySourceLine = new Map<string, RelationOccurrence[]>();
+  const edgesBySource = new Map<string, EdgeRecord[]>();
+  const edgesByTarget = new Map<string, EdgeRecord[]>();
+  const visibleProjects = new Map<number, Set<number>>();
+  const projectsByCoordinates = new Map<string, EnvironmentSnapshot["projects"]>();
+  for (const project of snapshot.projects) {
+    if (!project.groupId || !project.artifactId) continue;
+    const key = `${project.groupId}:${project.artifactId}`;
+    projectsByCoordinates.set(key, [...(projectsByCoordinates.get(key) ?? []), project]);
+  }
+  for (const project of snapshot.projects) {
+    const visible = new Set([project.id]);
+    for (const dependency of project.dependencies ?? []) {
+      if (!dependency.groupId || !dependency.artifactId || dependency.groupId.includes("${") || dependency.artifactId.includes("${")) continue;
+      for (const target of projectsByCoordinates.get(`${dependency.groupId}:${dependency.artifactId}`) ?? []) {
+        const exact = (value?: string | null) => {
+          const v = value?.trim();
+          return v && !v.includes("${") && !/[\[\](),+]/.test(v) && v !== "LATEST" && v !== "RELEASE" ? v : null;
+        };
+        const requested = exact(dependency.version);
+        const actual = exact(target.artifactVersion);
+        if (requested && actual && requested === actual) visible.add(target.id);
+      }
+    }
+    visibleProjects.set(project.id, visible);
+  }
   for (const s of snapshot.symbols) {
     byId.set(s.id, s);
     const arr = byName.get(s.name) ?? [];
@@ -37,6 +75,12 @@ export function indexSymbols(snapshot: EnvironmentSnapshot): SymbolIndex {
     byName.set(s.name, arr);
   }
   for (const edge of snapshot.edges) {
+    const sourceEdges = edgesBySource.get(edge.sourceId) ?? [];
+    sourceEdges.push(edge);
+    edgesBySource.set(edge.sourceId, sourceEdges);
+    const targetEdges = edgesByTarget.get(edge.targetId) ?? [];
+    targetEdges.push(edge);
+    edgesByTarget.set(edge.targetId, targetEdges);
     if (BEHAVIORAL_EDGE_KINDS.has(edge.edgeKind) && edge.sourceMethod && edge.targetMethod) {
       const key = `${edge.sourceId}#${edge.sourceMethod}->${edge.targetMethod}`;
       const list = callsByMethod.get(key) ?? [];
@@ -54,7 +98,15 @@ export function indexSymbols(snapshot: EnvironmentSnapshot): SymbolIndex {
       implementationsByInterface.set(edge.sourceId, list);
     }
   }
-  return { byId, byName, callsByMethod, implementationsByInterface };
+  for (const occurrence of snapshot.occurrences ?? []) {
+    const key = `${occurrence.sourceSymbolId}:${occurrence.line}`;
+    const list = occurrencesBySourceLine.get(key) ?? [];
+    list.push(occurrence);
+    occurrencesBySourceLine.set(key, list);
+  }
+  const result = { byId, byName, callsByMethod, implementationsByInterface, occurrencesBySourceLine, edgesBySource, edgesByTarget, visibleProjects };
+  indexCache.set(snapshot, result);
+  return result;
 }
 
 /** `List<ItemDTO>` -> `ItemDTO`, `a.b.Foo[]` -> `Foo`. */
@@ -69,13 +121,31 @@ export function simpleType(raw: string): string {
 export function resolveType(
   idx: SymbolIndex,
   typeName: string,
-  preferProjectId?: number
+  context?: number | SymbolRecord
 ): SymbolRecord | null {
   const found = idx.byName.get(simpleType(typeName));
   if (!found || found.length === 0) return null;
-  const exact = found.filter(s => `${s.packageName}.${s.name}` === typeName.trim());
-  if (exact.length === 1) return exact[0];
-  if (/^[\w$]+(?:\.[\w$]+)+$/.test(typeName.trim())) return null;
+  const declared = typeName.trim().match(/<([^<>]+)>/)?.[1].split(",").pop()?.trim() ?? typeName.trim().replace(/\[\]$/, "");
+  const qualifiedName = (s: SymbolRecord) => s.packageName ? `${s.packageName}.${s.name}` : s.name;
+  const preferProjectId = typeof context === "number" ? context : context?.projectId;
+  const unique = (candidates: SymbolRecord[]): SymbolRecord | null => {
+    if (context && typeof context !== "number") {
+      const visible = idx.visibleProjects.get(context.projectId) ?? new Set([context.projectId]);
+      candidates = candidates.filter(candidate => visible.has(candidate.projectId));
+    }
+    if (new Set(candidates.map(qualifiedName)).size > 1) return null;
+    const local = candidates.filter(s => s.projectId === preferProjectId);
+    return local.length === 1 ? local[0] : local.length > 1 ? null : candidates.length === 1 ? candidates[0] : null;
+  };
+  if (/^[\w$]+(?:\.[\w$]+)+$/.test(declared)) return unique(found.filter(s => qualifiedName(s) === declared));
+  if (context && typeof context !== "number") {
+    const explicit = context.imports.filter(name => !name.startsWith("static ") && !name.endsWith(".*") && name.split(".").pop() === declared);
+    if (explicit.length > 0) return new Set(explicit).size === 1 ? unique(found.filter(s => explicit.includes(qualifiedName(s)))) : null;
+    const samePackage = found.filter(s => s.projectId === context.projectId && s.packageName === context.packageName);
+    if (samePackage.length > 0) return samePackage.length === 1 ? samePackage[0] : null;
+    const wildcards = context.imports.filter(name => !name.startsWith("static ") && name.endsWith(".*")).map(name => name.slice(0, -2));
+    return unique(found.filter(s => wildcards.includes(s.packageName)));
+  }
   const local = found.filter((s) => s.projectId === preferProjectId);
   return local.length === 1 ? local[0] : found.length === 1 ? found[0] : null;
 }
@@ -85,24 +155,37 @@ export function resolveType(
 export interface ParsedParam {
   type: string;
   name: string;
-  source: "body" | "path" | "query" | "header";
+  source: "body" | "path" | "query" | "header" | "cookie";
 }
 
-export function parseParam(raw: string): ParsedParam {
-  const annotations = (raw.match(/@\w+/g) ?? []).join(" ");
+/** Referências antigas por nome só identificam um método quando não há sobrecarga. */
+export function findMethodByReference(symbol: SymbolRecord, reference: string | null | undefined): MethodSummary | null {
+  if (!reference) return null;
+  const exact = symbol.methods.find(method => method.id === reference);
+  if (exact) return exact;
+  const named = symbol.methods.filter(method => method.name === reference);
+  return named.length === 1 ? named[0] : null;
+}
+
+export function parseParam(raw: string, typed?: TypedParameter): ParsedParam {
+  const annotations = typed?.annotations.join(" ") || (raw.match(/@(?:[\w$]+\.)*[\w$]+/g) ?? []).join(" ");
   const cleaned = raw
     .replace(/@\w+(\([^)]*\))?\s*/g, "")
     .replace(/\bfinal\s+/, "")
     .trim();
   const parts = cleaned.split(/\s+/);
-  const name = parts.pop() ?? "";
-  const type = parts.join(" ");
-  const source = /PathParam|PathVariable/.test(annotations)
+  const fallbackName = parts.pop() ?? "";
+  const name = typed?.name || fallbackName;
+  const type = typed?.paramType || parts.join(" ");
+  const annotationNames = new Set((annotations.match(/@(?:[\w$]+\.)*[\w$]+/g) ?? []).map(name => name.slice(1).split(".").pop()));
+  const source = annotationNames.has("PathParam") || annotationNames.has("PathVariable")
     ? "path"
-    : /QueryParam|RequestParam/.test(annotations)
+    : annotationNames.has("QueryParam") || annotationNames.has("RequestParam")
     ? "query"
-    : /HeaderParam|RequestHeader/.test(annotations)
+    : annotationNames.has("HeaderParam") || annotationNames.has("RequestHeader")
     ? "header"
+    : annotationNames.has("CookieParam") || annotationNames.has("CookieValue")
+    ? "cookie"
     : "body";
   return { type, name, source };
 }
@@ -124,6 +207,7 @@ export function listEntryPoints(
   snapshot: EnvironmentSnapshot,
   idx: SymbolIndex
 ): EntryPoint[] {
+  if (idx.entryPoints) return idx.entryPoints;
   const out: EntryPoint[] = [];
   for (const sym of snapshot.symbols) {
     for (const m of sym.methods) {
@@ -131,27 +215,28 @@ export function listEntryPoints(
       const isSoap = !!m.soapOperation;
       if (!isRest && !isSoap) continue;
 
-      const params = m.parameters.map(parseParam);
+      const params = m.parameters.map((raw, i) => parseParam(raw, m.typedParameters?.[i]));
       const bodyParam = params.find((p) => p.source === "body") ?? null;
       const otherParams = params.filter((p) => p !== bodyParam);
 
       out.push({
-        key: `${sym.id}#${m.name}`,
+        key: m.id,
         symbol: sym,
         method: m,
         protocol: isRest ? "REST" : "SOAP",
         title: isRest
-          ? `${m.httpMethod ?? "HTTP"} ${m.routePath ?? "/"}`
+          ? `${m.httpMethods?.length ? m.httpMethods.join(" | ") : m.httpMethod ?? "HTTP"} ${m.routePaths?.length ? m.routePaths.join(" | ") : m.routePath ?? "/"}`
           : (m.soapOperation as string),
         bodyParam,
         otherParams,
-        bodySymbol: bodyParam ? resolveType(idx, bodyParam.type, sym.projectId) : null,
+        bodySymbol: bodyParam ? resolveType(idx, bodyParam.type, sym) : null,
         responseType: m.returnType,
-        responseSymbol: resolveType(idx, m.returnType, sym.projectId),
+        responseSymbol: resolveType(idx, m.returnType, sym),
       });
     }
   }
-  return out.sort((a, b) => a.title.localeCompare(b.title));
+  idx.entryPoints = out.sort((a, b) => a.title.localeCompare(b.title));
+  return idx.entryPoints;
 }
 
 /* ------------------------------ Contract tree ------------------------------ */
@@ -162,6 +247,21 @@ export interface FieldNode {
   required: boolean;
   maxLength: number | null;
   children: FieldNode[];
+  enumDeclaredValues?: string[];
+}
+
+export function enumValues(symbol: SymbolRecord) {
+  return symbol.fields.filter(field => field.fieldType === "enum_constant").map(field => field.name);
+}
+
+export function enumValuesForType(type: string, owner: SymbolRecord, resolved: SymbolRecord | null): string[] | undefined {
+  if (resolved?.kind !== "Enum") return undefined;
+  const declared = type.trim().match(/<([^<>]+)>/)?.[1].split(",").pop()?.trim() ?? type.trim().replace(/\[\]$/, "");
+  const qualified = `${resolved.packageName ? `${resolved.packageName}.` : ""}${resolved.name}`;
+  const confirmed = declared === qualified || (!declared.includes(".") && (
+    owner.imports.includes(qualified) || (resolved.projectId === owner.projectId && resolved.packageName === owner.packageName)
+  ));
+  return confirmed ? enumValues(resolved) : undefined;
 }
 
 export function buildFieldTree(
@@ -173,13 +273,14 @@ export function buildFieldTree(
   if (depth <= 0 || seen.has(sym.id)) return [];
   const nextSeen = new Set(seen).add(sym.id);
   return sym.fields.map((f) => {
-    const child = resolveType(idx, f.fieldType, sym.projectId);
+    const child = resolveType(idx, f.fieldType, sym);
     return {
       name: f.name,
       type: f.fieldType,
       required: f.required,
       maxLength: f.maxLength,
-      children: child ? buildFieldTree(idx, child, depth - 1, nextSeen) : [],
+      enumDeclaredValues: enumValuesForType(f.fieldType, sym, child),
+      children: child && child.kind !== "Enum" ? buildFieldTree(idx, child, depth - 1, nextSeen) : [],
     };
   });
 }
@@ -251,11 +352,8 @@ export function buildSequence(
   const root = (symbolId ? idx.byId.get(symbolId) : null) ?? snapshot.symbols[0];
   if (!root) return empty;
 
-  const rootMethod =
-    root.methods.find((m) => m.name === methodName) ??
-    root.methods.find((m) => m.httpMethod || m.soapOperation) ??
-    root.methods[0] ??
-    null;
+  const rootMethod = methodName ? findMethodByReference(root, methodName) :
+    root.methods.find((m) => m.httpMethod || m.soapOperation) ?? root.methods[0] ?? null;
   if (!rootMethod) return { ...empty, rootSymbol: root };
 
   const participants = new Map<string, SeqParticipant>();
@@ -263,7 +361,7 @@ export function buildSequence(
   let truncated = false;
 
   const entrySub = rootMethod.httpMethod
-    ? `${rootMethod.httpMethod} ${rootMethod.routePath ?? "/"}`
+    ? `${rootMethod.httpMethods?.length ? rootMethod.httpMethods.join(" | ") : rootMethod.httpMethod} ${rootMethod.routePath ?? "/"}`
     : rootMethod.soapOperation
     ? `SOAP ${rootMethod.soapOperation}`
     : "invocacao direta";
@@ -311,10 +409,10 @@ export function buildSequence(
     kind: "call",
     label: `${rootMethod.name}()`,
     detail: rootMethod.parameters.length
-      ? rootMethod.parameters.map((p) => parseParam(p).type).join(", ")
+      ? rootMethod.parameters.map((p, i) => parseParam(p, rootMethod.typedParameters?.[i]).type).join(", ")
       : undefined,
     symbolId: root.id,
-    methodName: rootMethod.name,
+    methodName: rootMethod.id,
   });
 
   const visit = (
@@ -349,12 +447,12 @@ export function buildSequence(
       if (item.t === "call") {
         const edge = resolveCallTarget(snapshot, idx, sym, method, item.call);
         if (!edge) {
-          steps.push({from: sym.id, to: sym.id, kind: "call", label: `${item.call.qualifier ? item.call.qualifier + "." : ""}${item.call.methodName}() · destino não confirmado`, detail: item.call.arguments?.join(", ") || "Chamada no código; destino não resolvido", condition: item.call.condition ?? undefined, symbolId: sym.id, methodName: method.name});
+          steps.push({from: sym.id, to: sym.id, kind: "call", label: `${item.call.qualifier ? item.call.qualifier + "." : ""}${item.call.methodName}() · destino não confirmado`, detail: item.call.arguments?.join(", ") || "Chamada no código; destino não resolvido", condition: item.call.condition ?? undefined, symbolId: sym.id, methodName: method.id});
           continue;
         }
         const target = idx.byId.get(edge.targetId);
         if (!target) continue;
-        const targetMethod = target.methods.find((m) => m.name === item.call.methodName);
+        const targetMethod = findMethodByReference(target, edge.targetCallableId ?? item.call.methodName);
         ensureClass(target);
         steps.push({
           from: sym.id,
@@ -364,9 +462,9 @@ export function buildSequence(
           detail: item.call.arguments?.join(", ") || (item.call.argLiterals[0] ? `"${item.call.argLiterals[0]}"` : undefined),
           condition: item.call.condition ?? undefined,
           symbolId: target.id,
-          methodName: item.call.methodName,
+          methodName: targetMethod?.id,
         });
-        const key = `${target.id}#${item.call.methodName}`;
+        const key = targetMethod?.id ?? `${target.id}#${item.call.methodName}`;
         if (targetMethod && (depth >= MAX_DEPTH || stack.has(key))) truncated = true;
         if (targetMethod && depth < MAX_DEPTH && !stack.has(key)) {
           const nextStack = new Set(stack).add(key);
@@ -380,7 +478,7 @@ export function buildSequence(
           label: `lanca ${item.thr.exceptionType}`,
           condition: item.thr.condition ?? undefined,
           symbolId: sym.id,
-          methodName: method.name,
+          methodName: method.id,
         });
       } else {
         steps.push({
@@ -390,13 +488,13 @@ export function buildSequence(
           label: "referência SQL",
           detail: item.located ? `Literal na linha ${item.line}; execução não verificada` : "Posição da referência não identificada",
           symbolId: sym.id,
-          methodName: method.name,
+          methodName: method.id,
         });
       }
     }
   };
 
-  visit(root, rootMethod, 0, new Set([`${root.id}#${rootMethod.name}`]));
+  visit(root, rootMethod, 0, new Set([rootMethod.id]));
 
   const ret = rootMethod.returnType;
   steps.push({
@@ -497,24 +595,20 @@ function groupEdges(
 }
 
 export function getSymbolCallers(
-  snapshot: EnvironmentSnapshot,
+  _snapshot: EnvironmentSnapshot,
   idx: SymbolIndex,
   symbolId: string
 ): SymbolRelation[] {
-  const incoming = snapshot.edges.filter(
-    (e) => e.targetId === symbolId && e.sourceId !== symbolId
-  );
+  const incoming = (idx.edgesByTarget.get(symbolId) ?? []).filter(e => e.sourceId !== symbolId);
   return groupEdges(incoming, (e) => e.sourceId, idx);
 }
 
 export function getSymbolDependencies(
-  snapshot: EnvironmentSnapshot,
+  _snapshot: EnvironmentSnapshot,
   idx: SymbolIndex,
   symbolId: string
 ): SymbolRelation[] {
-  const outgoing = snapshot.edges.filter(
-    (e) => e.sourceId === symbolId && e.targetId !== symbolId
-  );
+  const outgoing = (idx.edgesBySource.get(symbolId) ?? []).filter(e => e.targetId !== symbolId);
   return groupEdges(outgoing, (e) => e.targetId, idx);
 }
 
@@ -526,18 +620,26 @@ export function getEndpointsUsingSymbol(
   const reachable = new Set<string>();
   const queue: string[] = [];
   const target = idx.byId.get(symbolId);
-  for (const method of target?.methods ?? []) { const key = symbolId + "#" + method.name; reachable.add(key); queue.push(key); }
-  const incoming = new Map<string, string[]>();
-  for (const owner of snapshot.symbols) for (const method of owner.methods) for (const call of method.calls) {
-    const edge = resolveCallTarget(snapshot, idx, owner, method, call);
-    if (!edge) continue;
-    const key = edge.targetId + "#" + edge.targetMethod;
-    incoming.set(key, [...(incoming.get(key) ?? []), owner.id + "#" + method.name]);
+  for (const method of target?.methods ?? []) { const key = symbolId + "#" + method.id; reachable.add(key); queue.push(key); }
+  if (!idx.incomingCalls) {
+    const incoming = new Map<string, string[]>();
+    for (const owner of snapshot.symbols) for (const method of owner.methods) for (const call of method.calls) {
+      const edge = resolveCallTarget(snapshot, idx, owner, method, call);
+      if (!edge) continue;
+      const targetSymbol = idx.byId.get(edge.targetId);
+      const targetMethod = targetSymbol ? findMethodByReference(targetSymbol, edge.targetCallableId ?? edge.targetMethod) : null;
+      if (!targetMethod) continue;
+      const key = edge.targetId + "#" + targetMethod.id;
+      const parents = incoming.get(key) ?? [];
+      parents.push(owner.id + "#" + method.id);
+      incoming.set(key, parents);
+    }
+    idx.incomingCalls = incoming;
   }
-  for (let i = 0; i < queue.length; i++) for (const parent of incoming.get(queue[i]) ?? []) {
+  for (let i = 0; i < queue.length; i++) for (const parent of idx.incomingCalls.get(queue[i]) ?? []) {
     if (!reachable.has(parent)) { reachable.add(parent); queue.push(parent); }
   }
-  return listEntryPoints(snapshot, idx).filter(ep => ep.symbol.id === symbolId || reachable.has(ep.symbol.id + "#" + ep.method.name));
+  return listEntryPoints(snapshot, idx).filter(ep => ep.symbol.id === symbolId || reachable.has(ep.symbol.id + "#" + ep.method.id));
 }
 
 /* --------------------- Expandable Execution Flow Tree ---------------------- */
@@ -568,11 +670,8 @@ export function buildFlowTree(
   const root = (symbolId ? idx.byId.get(symbolId) : null) ?? snapshot.symbols[0];
   if (!root) return null;
 
-  const rootMethod =
-    root.methods.find((m) => m.name === methodName) ??
-    root.methods.find((m) => m.httpMethod || m.soapOperation) ??
-    root.methods[0] ??
-    null;
+  const rootMethod = methodName ? findMethodByReference(root, methodName) :
+    root.methods.find((m) => m.httpMethod || m.soapOperation) ?? root.methods[0] ?? null;
 
   let nodeCount = 0;
   const maxNodes = 100;
@@ -602,8 +701,8 @@ export function buildFlowTree(
           const candidates = possibleDispatchTargets(snapshot, idx, sym, method, call);
           for (const candidate of candidates) {
             if (nodeCount >= maxNodes) { limited = true; break; }
-            const candidateMethod = candidate.methods.find(m => m.name === call.methodName) ?? null;
-            const key = `${candidate.id}#${call.methodName}`;
+            const candidateMethod = findMethodByReference(candidate, call.methodName);
+            const key = candidateMethod?.id ?? `${candidate.id}#${call.methodName}`;
             if (stack.has(key)) { limited = true; continue; }
             children.push(buildNode(candidate, candidateMethod, call.argLiterals[0], false,
               depth + 1, new Set(stack).add(key), `${path}/${call.line}:${callIndex}:${candidate.id}`, call));
@@ -613,8 +712,8 @@ export function buildFlowTree(
         const target = idx.byId.get(edge.targetId);
         if (!target) continue;
         if (nodeCount >= maxNodes) { limited = true; continue; }
-        const tMethod = target.methods.find((m) => m.name === call.methodName) ?? null;
-        const key = `${target.id}#${call.methodName}`;
+        const tMethod = findMethodByReference(target, edge.targetCallableId ?? call.methodName);
+        const key = tMethod?.id ?? `${target.id}#${call.methodName}`;
         if (stack.has(key)) { limited = true; continue; }
         const nextStack = new Set(stack).add(key);
         children.push(
@@ -654,7 +753,7 @@ export function buildFlowTree(
     undefined,
     true,
     0,
-    new Set([`${root.id}#${rootMethod?.name ?? "class"}`]),
+    new Set([rootMethod?.id ?? `${root.id}#class`]),
     `${root.id}#${rootMethod?.id ?? "class"}`
   );
 }
@@ -668,9 +767,9 @@ export function resolveCallTarget(
     ?? []
 ): EdgeRecord | null {
   if (snapshot.occurrences && snapshot.occurrences.length > 0) {
-    const occ = snapshot.occurrences.find(o =>
+    const occ = idx.occurrencesBySourceLine.get(`${owner.id}:${call.line}`)?.find(o =>
       o.sourceSymbolId === owner.id
-      && (o.sourceCallableId === method.id || o.sourceMethod === method.name)
+      && (o.sourceCallableId ? o.sourceCallableId === method.id : findMethodByReference(owner, o.sourceMethod)?.id === method.id)
       && o.line === call.line
       && (o.targetName === call.methodName || call.argLiterals.includes(o.targetName))
     );
@@ -680,10 +779,10 @@ export function resolveCallTarget(
       }
       const targetSymId = occ.candidateSymbolIds[0];
       const targetCallId = occ.candidateCallableIds[0] ?? null;
-      const direct = snapshot.edges.find(e =>
+      const direct = idx.edgesBySource.get(owner.id)?.find(e =>
         e.sourceId === owner.id
         && e.targetId === targetSymId
-        && (e.sourceCallableId === method.id || e.sourceMethod === method.name)
+        && (e.sourceCallableId ? e.sourceCallableId === method.id : findMethodByReference(owner, e.sourceMethod)?.id === method.id)
         && (!targetCallId || !e.targetCallableId || e.targetCallableId === targetCallId)
         && !e.runtimeDependent
       );
@@ -696,12 +795,13 @@ export function resolveCallTarget(
   const declaredType = !qualifier || qualifier === "this" ? owner.name
     : localType
       ?? owner.fields.find(f => f.name === qualifier)?.fieldType
-      ?? method.parameters.map(parseParam).find(p => p.name === qualifier)?.type
+      ?? method.parameters.map((p, i) => parseParam(p, method.typedParameters?.[i])).find(p => p.name === qualifier)?.type
       ?? qualifier;
-  const declared = resolveType(idx, declaredType, owner.projectId);
+  const declared = resolveType(idx, declaredType, owner);
   if (!declared) return null;
   const matches = candidates.filter(e => BEHAVIORAL_EDGE_KINDS.has(e.edgeKind) && e.sourceId === owner.id
-    && e.sourceMethod === method.name && e.targetMethod === call.methodName && e.targetId === declared.id
+    && (e.sourceCallableId ? e.sourceCallableId === method.id : findMethodByReference(owner, e.sourceMethod)?.id === method.id)
+    && e.targetMethod === call.methodName && e.targetId === declared.id
     && !e.runtimeDependent);
   if (matches.length !== 1) return null;
   if (declared.kind.toLowerCase() === "interface") return null;
@@ -714,9 +814,9 @@ export function possibleDispatchTargets(
   method: MethodSummary, call: MethodSummary["calls"][number]
 ): SymbolRecord[] {
   if (snapshot.occurrences && snapshot.occurrences.length > 0) {
-    const occ = snapshot.occurrences.find(o =>
+    const occ = idx.occurrencesBySourceLine.get(`${owner.id}:${call.line}`)?.find(o =>
       o.sourceSymbolId === owner.id
-      && (o.sourceCallableId === method.id || o.sourceMethod === method.name)
+      && (o.sourceCallableId ? o.sourceCallableId === method.id : findMethodByReference(owner, o.sourceMethod)?.id === method.id)
       && o.line === call.line
       && (o.targetName === call.methodName || call.argLiterals.includes(o.targetName))
     );
@@ -737,9 +837,9 @@ export function possibleDispatchTargets(
   if (!qualifier || qualifier === "this") return [];
   const type = method.localVariables?.find(v => v.name === qualifier)?.declaredType
     ?? owner.fields.find(f => f.name === qualifier)?.fieldType
-    ?? method.parameters.map(parseParam).find(p => p.name === qualifier)?.type;
+    ?? method.parameters.map((p, i) => parseParam(p, method.typedParameters?.[i])).find(p => p.name === qualifier)?.type;
   if (!type) return [];
-  const contract = resolveType(idx, type, owner.projectId);
+  const contract = resolveType(idx, type, owner);
   if (!contract || contract.kind.toLowerCase() !== "interface") return [];
   const implementationIds = new Set(idx.implementationsByInterface.get(contract.id) ?? []);
   return [...implementationIds].map(id => idx.byId.get(id)).filter((candidate): candidate is SymbolRecord =>
@@ -753,7 +853,7 @@ export function structuralEdges(snapshot: EnvironmentSnapshot, idx: SymbolIndex)
   const edges = [...snapshot.edges];
   for (const symbol of snapshot.symbols) {
     if (!symbol.superclass) continue;
-    const parent = resolveType(idx, symbol.superclass, symbol.projectId);
+    const parent = resolveType(idx, symbol.superclass, symbol);
     if (
       parent &&
       parent.id !== symbol.id &&

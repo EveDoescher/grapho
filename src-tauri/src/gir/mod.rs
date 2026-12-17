@@ -78,7 +78,10 @@ pub struct OperationalCoverage {
     pub excluded_files: usize,
     pub failed_files: usize,
     pub encoding_fallbacks: usize,
-    pub missing_dependencies: usize,
+    #[serde(default)]
+    pub missing_dependencies: Option<usize>,
+    #[serde(default)]
+    pub dependencies_without_workspace_match: usize,
     pub missing_copybooks: usize,
     pub resolved_calls: usize,
     pub ambiguous_calls: usize,

@@ -35,6 +35,7 @@ import {
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import {
   indexSymbols,
+  findMethodByReference,
   structuralEdges,
   parseParam,
   simpleType,
@@ -303,11 +304,11 @@ const UmlClassNode = memo(function UmlClassNode({
           </div>
           <div className="space-y-1">
             {visibleMethods.map((m) => {
-              const isSelectedMethod = isFocal && data.selectedMethodName === m.name;
+              const isSelectedMethod = isFocal && findMethodByReference(symbol, data.selectedMethodName)?.id === m.id;
               const paramsText = data.showSignatures
                 ? m.parameters
-                    .map((raw) => {
-                      const p = parseParam(raw);
+                    .map((raw, i) => {
+                      const p = parseParam(raw, m.typedParameters?.[i]);
                       return p.name ? `${p.name}: ${simpleType(p.type)}` : simpleType(p.type);
                     })
                     .join(", ")
@@ -320,7 +321,7 @@ const UmlClassNode = memo(function UmlClassNode({
                   key={m.id}
                   onClick={(e) => {
                     e.stopPropagation();
-                    data.onSelectMethod(m.name);
+                    data.onSelectMethod(m.id);
                   }}
                   className="group nodrag nopan flex cursor-pointer items-center justify-between gap-1.5 rounded-lg px-1.5 py-1 font-mono text-[11px] transition-colors hover:bg-raised"
                   style={{
@@ -346,7 +347,7 @@ const UmlClassNode = memo(function UmlClassNode({
                     title={`Abrir fluxo de ${m.name}()`}
                     onClick={(e) => {
                       e.stopPropagation();
-                      data.onOpenFlow(m.name);
+                      data.onOpenFlow(m.id);
                     }}
                   >
                     <GitFork size={11} style={{ color: "var(--c-jade)" }} />

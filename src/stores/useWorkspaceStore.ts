@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { findMethodByReference } from "../lib/flowModel";
 import type {
   EnvironmentRecord,
   EnvironmentSnapshot,
@@ -28,7 +29,9 @@ import {
   apiCreateEnvironment,
   apiDeleteEnvironment,
   apiListEnvironments,
+  apiListEnvironmentProjects,
   apiLoadEnvironmentSnapshot,
+  apiLoadEnvironmentOverview,
   apiRemoveProject,
   apiRescanProject,
   pickProjectFolder,
@@ -69,7 +72,7 @@ function normalizePathKey(p: string): string {
 
 function syncSnapshotProjectsIntoRecents(
   existing: RecentProject[],
-  snapshot: EnvironmentSnapshot,
+  snapshot: Pick<EnvironmentSnapshot, "environment" | "projects">,
   touchProjectId?: number,
   dismissedKeys?: Set<string>
 ): RecentProject[] {
@@ -175,6 +178,9 @@ interface WorkspaceState {
   environments: EnvironmentRecord[];
   activeSnapshot: EnvironmentSnapshot | null;
   isLoading: boolean;
+  projectionError: string | null;
+  projectionLoading: boolean;
+  loadProjection: () => Promise<void>;
   isIndexing: boolean;
   errorMessage: string | null;
 
@@ -191,7 +197,8 @@ interface WorkspaceState {
   inspectorTab: InspectorTab;
 
   commandPaletteOpen: boolean;
-  setCommandPaletteOpen: (open: boolean) => void;
+  commandPaletteEndpoints: boolean;
+  setCommandPaletteOpen: (open: boolean, endpoints?: boolean) => void;
   settingsOpen: boolean;
   settingsInitialSection: "appearance" | "editors";
   setSettingsOpen: (open: boolean) => void;
@@ -281,9 +288,11 @@ function pickInitialSymbolAndMethod(snapshot: EnvironmentSnapshot): {
 
   return {
     symbolId: chosen.id,
-    methodName: epMethod?.name ?? null,
+    methodName: epMethod?.id ?? null,
   };
 }
+
+let environmentOpenGeneration = 0;
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   monitoringEnabled: readPreference("grapho-monitoring", true),
@@ -405,6 +414,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       persistPreference("grapho-recent-projects", recentProjects);
       const initial = pickInitialSymbolAndMethod(snapshot);
 
+      // The launcher remains usable while indexing; do not take the user away
+      // from an environment opened in the meantime.
+      if (get().activeSnapshot) {
+        set({ environments, recentEnvironments, recentProjects,
+          environmentProjects: { ...get().environmentProjects, [created.id]: snapshot.projects },
+          environmentLinksCount: { ...get().environmentLinksCount, [created.id]: snapshot.projectLinks.length },
+          isLoading: false, isIndexing: false });
+        return;
+      }
+
       set({
         environments,
         recentEnvironments,
@@ -412,7 +431,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         environmentProjects: { ...get().environmentProjects, [created.id]: snapshot.projects },
         environmentLinksCount: { ...get().environmentLinksCount, [created.id]: snapshot.projectLinks.length },
         activeSnapshot: snapshot,
-        activeTab: "systems",
+        activeTab: snapshot.partial ? "projects" : "systems",
         selectedSymbolId: initial.symbolId,
         selectedMethodName: initial.methodName,
         flowRootSymbolId: initial.symbolId,
@@ -420,7 +439,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         filterProjectId: null,
         history: [
           {
-            tab: "systems",
+            tab: snapshot.partial ? "projects" : "systems",
             symbolId: initial.symbolId,
             methodName: initial.methodName,
             filterProjectId: null,
@@ -460,6 +479,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       );
       persistPreference("grapho-recent-projects", recentProjects);
       const initial = pickInitialSymbolAndMethod(snapshot);
+      if (get().activeSnapshot) {
+        set({ environments, recentEnvironments, recentProjects,
+          environmentProjects: { ...get().environmentProjects, [envId]: snapshot.projects },
+          environmentLinksCount: { ...get().environmentLinksCount, [envId]: snapshot.projectLinks.length },
+          isLoading: false, isIndexing: false });
+        return;
+      }
       set({
         environments,
         recentEnvironments,
@@ -467,7 +493,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         environmentProjects: { ...get().environmentProjects, [envId]: snapshot.projects },
         environmentLinksCount: { ...get().environmentLinksCount, [envId]: snapshot.projectLinks.length },
         activeSnapshot: snapshot,
-        activeTab: "systems",
+        activeTab: snapshot.partial ? "projects" : "systems",
         selectedSymbolId: initial.symbolId,
         selectedMethodName: initial.methodName,
         flowRootSymbolId: initial.symbolId,
@@ -475,7 +501,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         filterProjectId: newest?.id ?? null,
         history: [
           {
-            tab: "systems",
+            tab: snapshot.partial ? "projects" : "systems",
             symbolId: initial.symbolId,
             methodName: initial.methodName,
             filterProjectId: newest?.id ?? null,
@@ -514,6 +540,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   environments: [],
   activeSnapshot: null,
   isLoading: false,
+  projectionError: null,
+  projectionLoading: false,
   isIndexing: false,
   errorMessage: null,
 
@@ -543,7 +571,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   inspectorTab: "contract",
 
   commandPaletteOpen: false,
-  setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+  commandPaletteEndpoints: false,
+  setCommandPaletteOpen: (commandPaletteOpen, commandPaletteEndpoints = false) => set({ commandPaletteOpen, commandPaletteEndpoints }),
   settingsOpen: false,
   settingsInitialSection: "appearance",
   setSettingsOpen: (settingsOpen) => set({ settingsOpen, ...(settingsOpen ? { settingsInitialSection: "appearance" as const } : {}) }),
@@ -609,23 +638,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const environments = await apiListEnvironments();
       set({ environments, isLoading: false });
 
-      // Hydrate indexed projects & link counts from existing environments in background
+      // The launcher needs project metadata, not every symbol, edge and diagnostic.
       const withProjects = environments.filter((e) => e.projectsCount > 0).slice(0, 16);
       if (withProjects.length > 0) {
-        const snapshots = await Promise.all(
-          withProjects.map((e) => apiLoadEnvironmentSnapshot(e.id).catch(() => null))
+        const summaries = await Promise.all(
+          withProjects.map(async (environment) => {
+            try { return { environment, projects: await apiListEnvironmentProjects(environment.id) }; }
+            catch { return null; }
+          })
         );
         const nextEnvProjects = { ...get().environmentProjects };
-        const nextLinksCount = { ...get().environmentLinksCount };
         let mergedRecents = get().recentProjects;
         const dismissed = new Set(get().dismissedRecentKeys);
         const validEnvIds = new Set(environments.map((e) => e.id));
         mergedRecents = mergedRecents.filter((r) => validEnvIds.has(r.environmentId));
 
-        for (const snap of snapshots) {
+        for (const snap of summaries) {
           if (!snap) continue;
           nextEnvProjects[snap.environment.id] = snap.projects;
-          nextLinksCount[snap.environment.id] = snap.projectLinks.length;
           mergedRecents = syncSnapshotProjectsIntoRecents(
             mergedRecents,
             snap,
@@ -636,7 +666,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         persistPreference("grapho-recent-projects", mergedRecents);
         set({
           environmentProjects: nextEnvProjects,
-          environmentLinksCount: nextLinksCount,
           recentProjects: mergedRecents,
         });
       }
@@ -704,9 +733,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   openEnvironment: async (envId: number) => {
+    const generation = ++environmentOpenGeneration;
     try {
-      set({ isLoading: true, errorMessage: null, freshness: [], freshnessError: null });
-      const snapshot = await apiLoadEnvironmentSnapshot(envId);
+      set({ isLoading: true, errorMessage: null, projectionError: null, projectionLoading: false, freshness: [], freshnessError: null });
+      const overview = await apiLoadEnvironmentOverview(envId);
+      if (generation !== environmentOpenGeneration) return;
+      const snapshot: EnvironmentSnapshot = { ...overview, partial: true, symbols: [], edges: [], projectLinks: [], boundaries: [] };
       const recentEnvironments = { ...get().recentEnvironments, [envId]: Date.now() };
       persistPreference("grapho-recent-environments", recentEnvironments);
       const recentProjects = syncSnapshotProjectsIntoRecents(get().recentProjects, snapshot);
@@ -715,7 +747,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const initial = pickInitialSymbolAndMethod(snapshot);
       set({
         activeSnapshot: snapshot,
-        activeTab: snapshot.projects.length === 0 ? "projects" : "systems",
+        activeTab: "projects",
         selectedSymbolId: initial.symbolId,
         selectedMethodName: initial.methodName,
         flowRootSymbolId: initial.symbolId,
@@ -724,7 +756,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         searchQuery: "",
         history: [
           {
-            tab: snapshot.projects.length === 0 ? "projects" : "systems",
+            tab: "projects",
             symbolId: initial.symbolId,
             methodName: initial.methodName,
             filterProjectId: null,
@@ -734,6 +766,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         isLoading: false,
       });
     } catch (err) {
+      if (generation !== environmentOpenGeneration) return;
       set({
         isLoading: false,
         errorMessage: err instanceof Error ? err.message : String(err),
@@ -741,11 +774,42 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
+  loadProjection: async () => {
+    const snapshot = get().activeSnapshot;
+    if (!snapshot?.partial || get().projectionLoading) return;
+    const generation = environmentOpenGeneration;
+    set({ projectionLoading: true, projectionError: null });
+    try {
+      const full = await apiLoadEnvironmentSnapshot(snapshot.environment.id);
+      if (generation !== environmentOpenGeneration || get().activeSnapshot !== snapshot) return;
+      const state = get();
+      const scoped = state.filterProjectId === null ? full : { ...full, symbols: full.symbols.filter(s => s.projectId === state.filterProjectId) };
+      const initial = pickInitialSymbolAndMethod(scoped);
+      const selected = full.symbols.find(symbol => symbol.id === state.selectedSymbolId);
+      const selectedSymbolId = selected?.id ?? initial.symbolId;
+      const selectedMethodName = selected ? state.selectedMethodName : initial.methodName;
+      const flowRoot = full.symbols.find(symbol => symbol.id === state.flowRootSymbolId);
+      set({ activeSnapshot: full, selectedSymbolId, selectedMethodName,
+        flowRootSymbolId: flowRoot?.id ?? selectedSymbolId,
+        flowRootMethodName: flowRoot ? state.flowRootMethodName : selectedMethodName });
+    } catch (error) {
+      if (generation === environmentOpenGeneration && get().activeSnapshot === snapshot) {
+        set({ projectionError: error instanceof Error ? error.message : String(error) });
+      }
+    } finally {
+      if (generation === environmentOpenGeneration) set({ projectionLoading: false });
+    }
+  },
+
   closeEnvironmentToLauncher: async () => {
+    environmentOpenGeneration++;
     const environments = await apiListEnvironments().catch(() => get().environments);
     set({
       environments,
       activeSnapshot: null,
+      isLoading: false,
+      projectionError: null,
+      projectionLoading: false,
       flowRootSymbolId: null,
       flowRootMethodName: null,
       history: [],
@@ -779,13 +843,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       );
       persistPreference("grapho-recent-projects", recentProjects);
 
+      if (get().activeSnapshot?.environment.id !== current.environment.id) {
+        set({ environments, recentProjects, isIndexing: false });
+        return;
+      }
+
       set({
         environments,
         recentProjects,
         activeSnapshot: snapshot,
         selectedSymbolId: get().selectedSymbolId ?? initial.symbolId,
         selectedMethodName: get().selectedMethodName ?? initial.methodName,
-        activeTab: snapshot.projects.length === 1 ? "systems" : get().activeTab,
+        activeTab: get().activeTab,
+        projectionError: null,
         isIndexing: false,
       });
     } catch (err) {
@@ -797,13 +867,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   rescanProject: async (projectId: number) => {
+    const environmentId = get().activeSnapshot?.environment.id;
     try {
       set({ isIndexing: true, errorMessage: null, freshness: [] });
       const snapshot = await apiRescanProject(projectId, get().excludedDirectories.split(/[\n,]/).map(s => s.trim()).filter(Boolean));
       const environments = await apiListEnvironments();
+      if (get().activeSnapshot?.environment.id !== environmentId) {
+        set({ environments, isIndexing: false });
+        return;
+      }
       set({
         environments,
         activeSnapshot: snapshot,
+        projectionError: null,
         isIndexing: false,
       });
     } catch (err) {
@@ -815,6 +891,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   removeProject: async (projectId: number) => {
+    const environmentId = get().activeSnapshot?.environment.id;
     try {
       set({ isIndexing: true, errorMessage: null });
       const snapshot = await apiRemoveProject(projectId);
@@ -822,13 +899,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       persistPreference("grapho-recent-projects", recentProjects);
       set({ recentProjects });
       const environments = await apiListEnvironments();
+      if (get().activeSnapshot?.environment.id !== environmentId) {
+        set({ environments, isIndexing: false });
+        return;
+      }
       if (snapshot) {
         const initial = pickInitialSymbolAndMethod(snapshot);
+        const selected = snapshot.symbols.find(symbol => symbol.id === get().selectedSymbolId);
         set({
           environments,
           activeSnapshot: snapshot,
-          selectedSymbolId: initial.symbolId,
-          selectedMethodName: initial.methodName,
+          selectedSymbolId: selected?.id ?? initial.symbolId,
+          selectedMethodName: selected ? get().selectedMethodName : initial.methodName,
           filterProjectId:
             get().filterProjectId === projectId ? null : get().filterProjectId,
           isIndexing: false,
@@ -850,9 +932,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const rememberedEntry = activeTab === "entrypoints" && s.lastEntry?.environmentId === s.activeSnapshot?.environment.id
       ? s.activeSnapshot?.symbols.find(symbol => symbol.id === s.lastEntry?.symbolId && (s.filterProjectId === null || symbol.projectId === s.filterProjectId))
       : null;
-    const entryMethod = rememberedEntry?.methods.find(method => method.name === s.lastEntry?.methodName && (method.httpMethod || method.soapOperation));
+    const entryMethod = rememberedEntry ? findMethodByReference(rememberedEntry, s.lastEntry?.methodName) : null;
     const selectedSymbolId = rememberedEntry && entryMethod ? rememberedEntry.id : s.selectedSymbolId;
-    const selectedMethodName = rememberedEntry && entryMethod ? entryMethod.name : s.selectedMethodName;
+    const selectedMethodName = rememberedEntry && entryMethod && (entryMethod.httpMethod || entryMethod.soapOperation) ? entryMethod.id : s.selectedMethodName;
     const existingRoot = s.activeSnapshot?.symbols.some(symbol => symbol.id === s.flowRootSymbolId);
     const flowRootSymbolId = activeTab === "flow" && !existingRoot ? s.selectedSymbolId : s.flowRootSymbolId;
     const flowRootMethodName = activeTab === "flow" && !existingRoot ? s.selectedMethodName : s.flowRootMethodName;
@@ -883,8 +965,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const resolvedMethod =
       methodName !== undefined
         ? methodName
-        : sym?.methods.find((m) => m.httpMethod || m.soapOperation)?.name ??
-          sym?.methods[0]?.name ??
+        : sym?.methods.find((m) => m.httpMethod || m.soapOperation)?.id ??
+          sym?.methods[0]?.id ??
           null;
     const entry: NavEntry = {
       tab: s.activeTab,
@@ -914,8 +996,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const resolvedMethod =
       methodName !== undefined
         ? methodName
-        : sym?.methods.find((m) => m.httpMethod || m.soapOperation)?.name ??
-          sym?.methods[0]?.name ??
+        : sym?.methods.find((m) => m.httpMethod || m.soapOperation)?.id ??
+          sym?.methods[0]?.id ??
           null;
     const entry: NavEntry = {
       tab,
@@ -931,7 +1013,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       flowRootSymbolId: entry.flowRootSymbolId,
       flowRootMethodName: entry.flowRootMethodName,
       activeTab: tab,
-      lastEntry: tab === "entrypoints" && snap && resolvedMethod && sym?.methods.some(method => method.name === resolvedMethod && (method.httpMethod || method.soapOperation)) ? { environmentId: snap.environment.id, symbolId, methodName: resolvedMethod } : s.lastEntry,
+      lastEntry: tab === "entrypoints" && snap && resolvedMethod && sym && (() => { const method = findMethodByReference(sym, resolvedMethod); return !!(method?.httpMethod || method?.soapOperation); })() ? { environmentId: snap.environment.id, symbolId, methodName: resolvedMethod } : s.lastEntry,
       selectedSymbolId: symbolId,
       selectedMethodName: resolvedMethod,
       rightPanelOpen: openInspector ? true : s.rightPanelOpen,
