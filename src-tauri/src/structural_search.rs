@@ -84,15 +84,14 @@ fn matches_route(route: &str, path: &str, allow_partial: bool) -> bool {
     if route == path || (allow_partial && !path.is_empty() && route.contains(path)) {
         return true;
     }
-    let mut segments = route.split('/');
-    for actual in path.split('/') {
-        let Some(segment) = segments.next() else { return false; };
-        let parameter = segment.strip_prefix('{').and_then(|name| name.strip_suffix('}'));
-        if segment != actual && (actual.is_empty() || !parameter.is_some_and(|name| !name.is_empty() && !name.contains(['{', '}', ':']))) {
-            return false;
-        }
-    }
-    segments.next().is_none()
+    let route_segments: Vec<_> = route.trim_start_matches('/').split('/').collect();
+    let path_segments: Vec<_> = path.trim_start_matches('/').split('/').collect();
+    // ponytail: aceita prefixos extras (host, contexto, /service) na URL buscada
+    path_segments.len() >= route_segments.len() && !route_segments[0].is_empty()
+        && route_segments.iter().rev().zip(path_segments.iter().rev()).all(|(segment, actual)| {
+            let parameter = segment.strip_prefix('{').and_then(|name| name.strip_suffix('}'));
+            segment == actual || (!actual.is_empty() && parameter.is_some_and(|name| !name.is_empty() && !name.contains(['{', '}', ':'])))
+        })
 }
 
 #[cfg(test)]
@@ -106,6 +105,8 @@ mod tests {
         assert!(!matches_route("/api/pedidos/{id}/itens", "/api/pedidos/42", false));
         assert!(!matches_route("/api/pedidos/421", "/api/pedidos/42", false));
         assert!(matches_route("/api/pedidos/42", "/pedidos", true));
+        assert!(matches_route("/calculo/endosso/x", "/ctx/service/calculo/endosso/x", false));
+        assert!(!matches_route("/calculo/endosso/x", "/ctx/calculo/endosso/y", false));
     }
 }
 

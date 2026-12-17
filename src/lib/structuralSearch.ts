@@ -103,10 +103,14 @@ function matchesRoute(route: string, path: string, allowPartial: boolean) {
   const pattern = route.toLowerCase().replace(/\/$/, "");
   const requested = path.replace(/\/$/, "");
   if (pattern === requested || (allowPartial && requested && pattern.includes(requested))) return true;
-  const segments = pattern.split("/");
-  const actual = requested.split("/");
-  return segments.length === actual.length && segments.every((segment, index) =>
-    segment === actual[index] || (actual[index] !== "" && /^\{[^{}:/]+\}$/.test(segment)));
+  const segments = pattern.replace(/^\//, "").split("/");
+  const actual = requested.replace(/^\//, "").split("/");
+  // prefixos extras (host, contexto, /service) na URL buscada são tolerados
+  return actual.length >= segments.length && segments[0] !== "" &&
+    segments.slice().reverse().every((segment, index) => {
+      const part = actual[actual.length - 1 - index];
+      return segment === part || (part !== "" && /^\{[^{}:/]+\}$/.test(segment));
+    });
 }
 
 type HttpFilter = { method?: string; path: string };

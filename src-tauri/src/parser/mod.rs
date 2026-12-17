@@ -528,6 +528,9 @@ fn collect_type_declarations(
                         level: None,
                         picture: None,
                         line: params_node.start_position().row + 1,
+                        enum_args: None,
+                        enum_arg_names: Vec::new(),
+                        enum_code_arg: None,
                     });
                 }
             }
@@ -751,7 +754,59 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
     parts
 }
 
+fn node_text<'a>(node: Node<'_>, bytes: &'a [u8]) -> &'a str {
+    node.utf8_text(bytes).unwrap_or("").trim()
+}
+
+fn assigned_field(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    let target = if node.kind() == "field_access" { node.child_by_field_name("field")? } else { node };
+    (target.kind() == "identifier").then(|| node_text(target, bytes).to_string())
+}
+
+/// Nome do campo de cada parâmetro do construtor do enum e índice do parâmetro que é o código
+/// (campo devolvido por getCodigoOriginal/getCodigo/getId...; senão campo chamado codigo/id/code).
+fn enum_constructor_shape(body: Node<'_>, bytes: &[u8]) -> (Vec<String>, Option<usize>) {
+    if body.kind() != "enum_body" { return (Vec::new(), None); }
+    let mut cursor = body.walk();
+    let members: Vec<Node<'_>> = body.children(&mut cursor)
+        .flat_map(|c| if c.kind() == "enum_body_declarations" { let mut w = c.walk(); c.children(&mut w).collect::<Vec<_>>() } else { vec![c] })
+        .collect();
+    let Some(ctor) = members.iter().filter(|m| m.kind() == "constructor_declaration")
+        .max_by_key(|m| m.child_by_field_name("parameters").map_or(0, |p| p.named_child_count())) else { return (Vec::new(), None); };
+    let mut params = Vec::new();
+    if let Some(list) = ctor.child_by_field_name("parameters") {
+        let mut w = list.walk();
+        for p in list.children(&mut w).filter(|p| p.kind() == "formal_parameter" || p.kind() == "spread_parameter") {
+            if let Some(name) = p.child_by_field_name("name") { params.push(node_text(name, bytes).to_string()); }
+        }
+    }
+    let mut names = params.clone();
+    if let Some(body) = ctor.child_by_field_name("body") {
+        let mut stack = vec![body];
+        while let Some(n) = stack.pop() {
+            if n.kind() == "assignment_expression" {
+                let (Some(l), Some(r)) = (n.child_by_field_name("left"), n.child_by_field_name("right")) else { continue };
+                if let (Some(field), Some(i)) = (assigned_field(l, bytes), params.iter().position(|p| p == node_text(r, bytes))) { names[i] = field; }
+            }
+            let mut w = n.walk();
+            stack.extend(n.children(&mut w));
+        }
+    }
+    const GETTERS: [&str; 6] = ["getCodigoOriginal", "getCodigo", "getId", "getValor", "getCode", "getValue"];
+    const FIELDS: [&str; 6] = ["codigo", "codigooriginal", "id", "code", "valor", "value"];
+    let returned = |getter: &str| members.iter()
+        .find(|m| m.kind() == "method_declaration" && m.child_by_field_name("name").is_some_and(|n| node_text(n, bytes) == getter))
+        .and_then(|m| m.child_by_field_name("body"))
+        .and_then(|b| { let mut w = b.walk(); let found = b.children(&mut w).find(|s| s.kind() == "return_statement"); found })
+        .and_then(|r| r.named_child(0))
+        .and_then(|e| assigned_field(e, bytes));
+    let code = GETTERS.iter().find_map(|g| returned(g).and_then(|f| names.iter().position(|n| *n == f)))
+        .or_else(|| FIELDS.iter().find_map(|f| names.iter().position(|n| n.eq_ignore_ascii_case(f))));
+    (names, code)
+}
+
 fn extract_fields(body: Node<'_>, bytes: &[u8]) -> Vec<SymbolField> {
+    let enum_shape = enum_constructor_shape(body, bytes);
     let mut fields = Vec::new();
     let mut cursor = body.walk();
 
@@ -769,6 +824,10 @@ fn extract_fields(body: Node<'_>, bytes: &[u8]) -> Vec<SymbolField> {
                         level: None,
                         picture: None,
                         line: child.start_position().row + 1,
+                        enum_args: child.child_by_field_name("arguments").and_then(|n| n.utf8_text(bytes).ok())
+                            .map(|t| t.trim().trim_start_matches('(').trim_end_matches(')').trim().to_string()).filter(|t| !t.is_empty()),
+                        enum_arg_names: enum_shape.0.clone(),
+                        enum_code_arg: enum_shape.1,
                     });
                 }
             }
@@ -811,6 +870,9 @@ fn extract_fields(body: Node<'_>, bytes: &[u8]) -> Vec<SymbolField> {
                             level: None,
                             picture: None,
                             line: sub.start_position().row + 1,
+                            enum_args: None,
+                            enum_arg_names: Vec::new(),
+                            enum_code_arg: None,
                         });
                     }
                 }
@@ -1831,6 +1893,46 @@ mod reform_tests {
         assert_eq!(extract_route_from_annotations(&["@Path(\"/query?x=y\")".into()]).as_deref(), Some("/query?x=y"));
         assert_eq!(extract_route_from_annotations(&["@GetMapping(path = \"/a,b\" + \"/items\", produces = \"text/plain\")".into()]).as_deref(), Some("/a,b/items"));
         assert_eq!(extract_route_from_annotations(&["@GetMapping(path = \"/a\" + Unknown.ROOT)".into()]).as_deref(), Some("{caminho não resolvido}"));
+    }
+
+    #[test]
+    fn enum_code_is_the_field_the_enum_itself_exposes_as_codigo() {
+        let file = std::env::temp_dir().join(format!("grapho-enum-code-{}.java", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&file, r#"
+            enum SexoEnum {
+                MASCULINO("M", "Masculino", 3, "A"), FEMININO("F", "Feminino", 4, "D");
+                private final String codigo; private final String descricao; private final Integer sexoBucb; private final String sexoBol;
+                SexoEnum(String id, String descricao, Integer sexoBucb, String sexoBol) { this.codigo = id; this.descricao = descricao; this.sexoBucb = sexoBucb; this.sexoBol = sexoBol; }
+                public String getCodigo() { return codigo; }
+            }
+            enum FranquiaEnum {
+                NORMAL(22, "Obrigatória (22)");
+                private final Integer codigo; private final String descricao;
+                FranquiaEnum(Integer codigo, String descricao) { this.codigo = codigo; this.descricao = descricao; }
+                public String getCodigo() { return String.valueOf(codigo); }
+                public Integer getCodigoOriginal() { return codigo; }
+            }
+        "#).unwrap();
+        let parsed = parse_java_files_with_diagnostics("test", None, &[file.clone()]);
+        let constant = |enum_name: &str| parsed.symbols.iter().find(|s| s.name == enum_name).unwrap().fields.iter().find(|f| f.field_type == "enum_constant").unwrap().clone();
+        let sexo = constant("SexoEnum");
+        assert_eq!(sexo.enum_arg_names, vec!["codigo", "descricao", "sexoBucb", "sexoBol"]);
+        assert_eq!(sexo.enum_code_arg, Some(0));
+        assert_eq!(constant("FranquiaEnum").enum_code_arg, Some(0));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn enum_constants_keep_their_constructor_arguments() {
+        let file = std::env::temp_dir().join(format!("grapho-enum-{}.java", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&file, "enum Franquia { NORMAL(22, \"Obrigatória (22)\"), BAU        (2,\"Baú\"), SEM; Franquia() {} Franquia(int c, String d) {} }").unwrap();
+        let parsed = parse_java_files_with_diagnostics("test", None, &[file.clone()]);
+        let e = parsed.symbols.iter().find(|s| s.name == "Franquia").unwrap();
+        let args = |n: &str| e.fields.iter().find(|f| f.name == n).unwrap().enum_args.clone();
+        assert_eq!(args("NORMAL").as_deref(), Some("22, \"Obrigatória (22)\""));
+        assert_eq!(args("BAU").as_deref(), Some("2,\"Baú\""));
+        assert_eq!(args("SEM"), None);
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

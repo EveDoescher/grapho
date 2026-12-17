@@ -229,7 +229,7 @@ pub fn project_fingerprint_cancellable(root: &Path, excluded_directories: &[Stri
     paths.sort();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     // Bump when existing source may produce different indexed facts.
-    "java-call-extraction-v2".hash(&mut hasher);
+    "java-call-extraction-v4-enum-code-field".hash(&mut hasher);
     let mut excluded = excluded_directories.to_vec();
     excluded.sort();
     excluded.dedup();

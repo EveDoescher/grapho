@@ -1374,3 +1374,21 @@ fn benchmark_synthetic_java_100k_lines() {
     drop(direct_compact);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn enum_constructor_arguments_survive_index_and_snapshot() {
+    let temp = unique_temp_dir("enum-args");
+    let project = temp.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("Franquia.java"), "public enum Franquia { NORMAL(22, \"Obrigatória (22)\"), BAU        (2,\"Baú\"); Franquia(int c, String d) {} }").unwrap();
+    let db = temp.join("workspace.db");
+    storage::initialize_database(&db).unwrap();
+    let env = storage::create_environment(&db, "Enums", "", "sky", "layers", 1).unwrap();
+    index_project_in_env(&db, env.id, project, &[]).unwrap();
+    let snapshot = build_snapshot(&db, env.id).unwrap();
+    let e = snapshot.symbols.iter().find(|s| s.name == "Franquia").unwrap();
+    assert_eq!(e.fields.iter().find(|f| f.name == "NORMAL").unwrap().enum_args.as_deref(), Some("22, \"Obrigatória (22)\""));
+    let json = serde_json::to_string(&e.fields[0]).unwrap();
+    assert!(json.contains("\"enumArgs\""), "{json}");
+    std::fs::remove_dir_all(temp).unwrap();
+}

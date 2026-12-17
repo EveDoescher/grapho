@@ -102,6 +102,12 @@ pub struct SymbolField {
     pub picture: Option<String>,
     #[serde(default)]
     pub line: usize,
+    #[serde(default)]
+    pub enum_args: Option<String>,
+    #[serde(default)]
+    pub enum_arg_names: Vec<String>,
+    #[serde(default)]
+    pub enum_code_arg: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

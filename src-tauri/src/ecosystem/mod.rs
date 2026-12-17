@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub struct EcosystemParseOutput {
     pub config_beans: Vec<ConfigBeanBinding>,
     pub servlet_mappings: Vec<(String, String, String, usize)>, // (class_name, url_pattern, file_path, line)
+    pub jaxrs_servers: Vec<(String, String)>, // (address, bean id ou classe)
     pub web_symbols: Vec<SymbolRecord>,
     pub web_calls: Vec<WebEndpointCallFact>,
     pub inventory: Vec<FileInventoryEntry>,
@@ -39,6 +40,7 @@ pub fn parse_corporate_ecosystem_with_progress(
     let mut out = EcosystemParseOutput {
         config_beans: Vec::new(),
         servlet_mappings: Vec::new(),
+        jaxrs_servers: Vec::new(),
         web_symbols: Vec::new(),
         web_calls: Vec::new(),
         inventory: Vec::new(),
@@ -115,6 +117,7 @@ pub fn parse_corporate_ecosystem_with_progress(
 
         extract_spring_beans(&doc, &decoded.text, &file_path_str, &mut out.config_beans);
         extract_web_xml_servlets(&doc, &decoded.text, &file_path_str, &mut out.servlet_mappings);
+        extract_jaxrs_servers(&doc, &mut out.jaxrs_servers);
 
         out.complete_count += 1;
         out.inventory.push(FileInventoryEntry {
@@ -267,6 +270,18 @@ fn byte_offset_to_line(text: &str, offset: usize) -> usize {
         .filter(|&b| b == b'\n')
         .count()
         + 1
+}
+
+fn extract_jaxrs_servers(doc: &roxmltree::Document<'_>, out: &mut Vec<(String, String)>) {
+    for server in doc.descendants().filter(|n| n.has_tag_name("server") && n.attribute("address").is_some()) {
+        let address = server.attribute("address").unwrap_or("").trim();
+        for bean in server.descendants().filter(|n| n.has_tag_name("serviceBeans")).flat_map(|n| n.children()) {
+            let target = if bean.has_tag_name("ref") { bean.attribute("bean") } else if bean.has_tag_name("bean") { bean.attribute("class") } else { None };
+            if let Some(target) = target.map(str::trim).filter(|t| !t.is_empty()) {
+                out.push((address.to_string(), target.to_string()));
+            }
+        }
+    }
 }
 
 fn extract_spring_beans(
@@ -596,6 +611,16 @@ mod tests {
         assert!(result.is_none());
         assert_eq!(*events.borrow(), vec![(0, 2), (1, 2)]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn extracts_cxf_jaxrs_server_address_and_bean() {
+        let xml = r#"<beans xmlns="http://www.springframework.org/schema/beans" xmlns:jaxrs="http://cxf.apache.org/jaxrs">
+            <jaxrs:server id="x" address="/calculo/endosso/substituir-veiculo"><jaxrs:serviceBeans><ref bean="SubstituicaoVeiculoEndossoResource"/></jaxrs:serviceBeans></jaxrs:server></beans>"#;
+        let doc = roxmltree::Document::parse(xml).unwrap();
+        let mut out = Vec::new();
+        extract_jaxrs_servers(&doc, &mut out);
+        assert_eq!(out, vec![("/calculo/endosso/substituir-veiculo".to_string(), "SubstituicaoVeiculoEndossoResource".to_string())]);
     }
 
     #[test]

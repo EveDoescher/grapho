@@ -532,6 +532,9 @@ fn extract_cobol_data_items(lines: &[LogicalLine]) -> Vec<SymbolField> {
             level: Some(level),
             picture: pic_clause,
             line: ln.line_no,
+            enum_args: None,
+            enum_arg_names: Vec::new(),
+            enum_code_arg: None,
         });
     }
 

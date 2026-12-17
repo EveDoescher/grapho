@@ -43,6 +43,7 @@ import {
 import { readCssVar, readThemeColor } from "../../lib/palette";
 import { LanguageIcon } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
+import { useMeasuredSizes, withMeasuredSizes } from "../../lib/useMeasuredSizes";
 import type {
   MethodSummary,
   ProjectRecord,
@@ -719,13 +720,15 @@ function ClassDiagramCanvasInner({
     onToggleAllMembers,
   ]);
 
+  const measured = useMeasuredSizes(rawDiagram.nodes.map((n) => n.id));
   useEffect(() => {
     let cancelled = false;
 
     const runLayout = async () => {
+      const nodes = withMeasuredSizes(rawDiagram.nodes, measured);
       const graph = buildElkGraphWithSeparatedPorts(
         "uml-class-diagram",
-        rawDiagram.nodes.map((n) => ({ id: n.id, width: n.w, height: n.h })),
+        nodes.map((n) => ({ id: n.id, width: n.w, height: n.h })),
         rawDiagram.edges,
         direction,
         LABEL_CLEARANCE,
@@ -737,12 +740,12 @@ function ClassDiagramCanvasInner({
 
       const { posMap, edges: routedEdges } = applyElkLayoutToGraph(
         laidOut,
-        rawDiagram.nodes,
+        nodes,
         rawDiagram.edges
       );
 
       setLayoutNodes(
-        rawDiagram.nodes.map((n) => ({
+        nodes.map((n) => ({
           ...n,
           position: posMap.get(n.id) ?? { x: 0, y: 0 },
         }))
@@ -754,7 +757,7 @@ function ClassDiagramCanvasInner({
     return () => {
       cancelled = true;
     };
-  }, [rawDiagram, direction]);
+  }, [rawDiagram, direction, measured]);
 
   useEffect(() => {
     if (layoutNodes.length === 0 || viewportInitialized.current) return;

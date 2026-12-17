@@ -28,6 +28,9 @@ import {
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import {
   buildFieldTree,
+  enumLookupField,
+  enumSymbolForField,
+  enumValues,
   enumValuesForType,
   findMethodByReference,
   indexSymbols,
@@ -41,6 +44,7 @@ import {
 import { readCssVar, readThemeColor } from "../../lib/palette";
 import { LanguageIcon, TechIconOnly } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
+import { useMeasuredSizes, withMeasuredSizes } from "../../lib/useMeasuredSizes";
 import { ROUTED_EDGE_TYPES } from "../shared/RoutedEdge";
 import {
   applyElkLayoutToGraph,
@@ -507,7 +511,10 @@ function ContractCanvasInner({
 
     const registerEnum = (source: string, side: ContractEnumData["side"], context: SymbolRecord, type: string, use: string) => {
       const symbol = resolveType(idx, type, context);
-      const values = enumValuesForType(type, context, symbol);
+      registerEnumSymbol(source, side, symbol, enumValuesForType(type, context, symbol), use);
+    };
+
+    const registerEnumSymbol = (source: string, side: ContractEnumData["side"], symbol: SymbolRecord | null, values: string[] | undefined, use: string) => {
       if (!symbol || !values) return;
       const id = `enum::${source}::${symbol.id}`;
       let references = enumReferences.get(source);
@@ -561,13 +568,16 @@ function ContractCanvasInner({
     if (entry.bodyParam) registerEnum(requestId, "entrada", entry.symbol, entry.bodyParam.type, "corpo da requisição");
     registerEnum(responseId, "saída", entry.symbol, entry.responseType, "tipo de retorno");
 
-    const linkNestedFields = (parentId: string, parent: SymbolRecord | null, side: "entrada" | "saída") => {
-      if (!parent || parent.kind === "Enum") return;
+    const MAX_NESTING = 6;
+    const linkNestedFields = (parentId: string, parent: SymbolRecord | null, side: "entrada" | "saída", path: Set<string> = new Set()) => {
+      if (!parent || parent.kind === "Enum" || path.size >= MAX_NESTING) return;
+      const lineage = new Set(path).add(parent.id);
       const nested = new Map<string, { symbol: SymbolRecord; names: string[] }>();
       for (const field of parent.fields) {
+        const enumSymbol = enumSymbolForField(idx, parent, field);
+        if (enumSymbol) registerEnumSymbol(parentId, side, enumSymbol, enumValues(enumSymbol, enumLookupField(idx, parent, field.name)), field.name);
         const child = resolveType(idx, field.fieldType, parent);
-        if (child?.kind === "Enum") registerEnum(parentId, side, parent, field.fieldType, field.name);
-        if (!child || child.kind === "Enum" || child.id === parent.id) continue;
+        if (!child || child.kind === "Enum" || lineage.has(child.id)) continue;
         const existing = nested.get(child.id);
         if (existing) existing.names.push(field.name);
         else nested.set(child.id, { symbol: child, names: [field.name] });
@@ -578,9 +588,9 @@ function ContractCanvasInner({
           role: "nested", symbol, typeName: symbol.name, fields: schemaFields(symbol),
           details: `Campos da ${side} · ${names.join(" · ")}`, emptyMessage: "Estrutura sem campos declarados.",
         });
-        for (const field of symbol.fields) registerEnum(id, side, symbol, field.fieldType, field.name);
         const [source, target] = side === "entrada" ? [id, parentId] : [parentId, id];
         gEdges.push(makeEdge(`e::${id}`, source, target, violet, "tipo declarado do campo", true));
+        linkNestedFields(id, symbol, side, lineage);
       }
     };
     linkNestedFields(requestId, entry.bodySymbol, "entrada");
@@ -599,13 +609,15 @@ function ContractCanvasInner({
     onSwitchToMass,
   ]);
 
+  const measured = useMeasuredSizes(rawGraph.gNodes.map((n) => n.id));
   useEffect(() => {
     let cancelled = false;
 
     const run = async () => {
+      const sizedNodes = withMeasuredSizes(rawGraph.gNodes, measured);
       const graph = buildElkGraphWithSeparatedPorts(
         "contract-dataflow",
-        rawGraph.gNodes.map((n) => ({ id: n.id, width: n.w, height: n.h })),
+        sizedNodes.map((n) => ({ id: n.id, width: n.w, height: n.h })),
         rawGraph.gEdges,
         "RIGHT",
         LABEL_CLEARANCE,
@@ -616,10 +628,10 @@ function ContractCanvasInner({
 
       const { posMap, edges: routedEdges } = applyElkLayoutToGraph(
         laidOut,
-        rawGraph.gNodes,
+        sizedNodes,
         rawGraph.gEdges
       );
-      const schemaNodes = rawGraph.gNodes.map(node => ({
+      const schemaNodes = sizedNodes.map(node => ({
         ...node,
         position: posMap.get(node.id) ?? { x: 0, y: 0 },
         data: rawGraph.enumReferences.has(node.id)
@@ -655,7 +667,7 @@ function ContractCanvasInner({
     return () => {
       cancelled = true;
     };
-  }, [rawGraph]);
+  }, [rawGraph, measured]);
 
   useEffect(() => {
     if (nodes.length === 0) return;

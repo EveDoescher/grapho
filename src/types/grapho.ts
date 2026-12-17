@@ -175,6 +175,9 @@ export interface SymbolField {
   level?: number | null;
   picture?: string | null;
   line?: number;
+  enumArgs?: string | null;
+  enumArgNames?: string[];
+  enumCodeArg?: number | null;
 }
 
 export interface MethodCallSite {

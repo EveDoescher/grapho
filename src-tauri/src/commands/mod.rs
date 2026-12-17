@@ -1022,6 +1022,21 @@ fn index_project_in_env_with_progress(
     ).ok_or_else(|| "Análise cancelada antes de salvar as alterações.".to_string())?;
     check_index_cancellation(control)?;
 
+    // Rotas CXF declaradas em `<jaxrs:server address>` para recursos sem `@Path` na classe
+    for (address, target) in &eco_parsed.jaxrs_servers {
+        let class_name = eco_parsed.config_beans.iter().find(|b| b.id == *target).map(|b| b.class_name.as_str()).unwrap_or(target);
+        let simple = class_name.rsplit('.').next().unwrap_or(class_name);
+        for sym in java_parsed.symbols.iter_mut().filter(|s| s.qualified_name == class_name
+            || s.annotations.iter().any(|a| a.contains(&format!("\"{target}\"")))
+            || s.name.eq_ignore_ascii_case(simple)) {
+            for m in sym.methods.iter_mut().filter(|m| m.http_method.is_some()) {
+                let routes: Vec<String> = m.route_paths.iter().map(|r| if r == "/" { address.clone() } else { format!("{}/{}", address.trim_end_matches('/'), r.trim_start_matches('/')) }).collect();
+                m.route_path = routes.first().cloned();
+                m.route_paths = routes;
+            }
+        }
+    }
+
     // Enrich Java HttpServlet classes mapped via `web.xml` `<servlet-mapping>`
     for (servlet_class, url_pattern, _, _) in &eco_parsed.servlet_mappings {
         for sym in &mut java_parsed.symbols {

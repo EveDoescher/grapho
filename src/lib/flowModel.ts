@@ -248,10 +248,48 @@ export interface FieldNode {
   maxLength: number | null;
   children: FieldNode[];
   enumDeclaredValues?: string[];
+  enumSymbol?: SymbolRecord;
+  enumLookup?: string | null;
 }
 
-export function enumValues(symbol: SymbolRecord) {
-  return symbol.fields.filter(field => field.fieldType === "enum_constant").map(field => field.name);
+function splitEnumArgs(raw: string) {
+  const parts: { text: string; quoted: boolean }[] = [];
+  let current = "", quote = "", depth = 0, quoted = false;
+  const push = () => { const text = current.trim(); if (text) parts.push({ text: quoted ? text.replace(/^["'](.*)["']$/s, "$1") : text, quoted }); current = ""; quoted = false; };
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (quote) { current += c; if (c === "\\") current += raw[++i] ?? ""; else if (c === quote) quote = ""; continue; }
+    if (c === '"' || c === "'") { quote = c; if (!current.trim()) quoted = true; current += c; continue; }
+    if (c === "(" || c === "{") depth++;
+    if (c === ")" || c === "}") depth--;
+    if (c === "," && depth === 0) { push(); continue; }
+    current += c;
+  }
+  push();
+  return parts;
+}
+
+export interface EnumEntry { name: string; code: string | null; description: string | null; attributes: { name: string; value: string }[] }
+
+const DESCRIPTION_FIELDS = ["descricao", "description", "nome", "label", "texto"];
+
+/** Código = parâmetro que o próprio enum expõe como código (índice do parser); sem isso, primeiro numérico ou literal curto. */
+export function enumEntries(symbol: SymbolRecord, lookupField?: string | null): EnumEntry[] {
+  return symbol.fields.filter(field => field.fieldType === "enum_constant").map(field => {
+    const args = field.enumArgs ? splitEnumArgs(field.enumArgs) : [];
+    const names = field.enumArgNames ?? [];
+    const looked = lookupField ? names.findIndex(n => n.toLowerCase() === lookupField.toLowerCase()) : -1;
+    const declared = looked >= 0 ? args[looked] : field.enumCodeArg != null ? args[field.enumCodeArg] : undefined;
+    const code = declared ?? args.find(a => !a.quoted && /^-?\d+$/.test(a.text)) ?? args.find(a => a.quoted && a.text.length <= 3) ?? args[0];
+    const byName = args.find((a, i) => a !== code && DESCRIPTION_FIELDS.includes(names[i]?.toLowerCase()));
+    const description = byName ?? args.find(a => a !== code && a.quoted && a.text.length > 0);
+    const attributes = args.flatMap((a, i) => a === code || a === description ? [] : [{ name: names[i] ?? `arg${i + 1}`, value: a.text }]);
+    return { name: field.name, code: code?.text ?? null, description: description?.text ?? null, attributes };
+  });
+}
+
+export function enumValues(symbol: SymbolRecord, lookupField?: string | null) {
+  return enumEntries(symbol, lookupField).map(e => [e.code, e.name, e.description].filter(Boolean).join(" · "));
 }
 
 export function enumValuesForType(type: string, owner: SymbolRecord, resolved: SymbolRecord | null): string[] | undefined {
@@ -262,6 +300,89 @@ export function enumValuesForType(type: string, owner: SymbolRecord, resolved: S
     owner.imports.includes(qualified) || (resolved.projectId === owner.projectId && resolved.packageName === owner.packageName)
   ));
   return confirmed ? enumValues(resolved) : undefined;
+}
+
+const enumsByBaseName = new WeakMap<SymbolIndex, Map<string, SymbolRecord[]>>();
+const enumKey = (name: string) => name.toLowerCase().replace(/^enum/, "").replace(/enum$/, "").replace(/^tipo/, "");
+const CODE_TYPE = /^(?:Integer|Long|Short|Byte|Character|String|int|long|short|byte|char)$/;
+
+// ponytail: DTOs legados guardam o código do enum em Integer/String; associa por nome (tipoFranquia -> FranquiaEnum). Só aceita correspondência única.
+function enumByFieldName(idx: SymbolIndex, owner: SymbolRecord, field: { name: string; fieldType: string }): SymbolRecord | undefined {
+  if (!CODE_TYPE.test(field.fieldType.trim())) return undefined;
+  let map = enumsByBaseName.get(idx);
+  if (!map) {
+    map = new Map();
+    for (const list of idx.byName.values()) for (const sym of list) if (sym.kind === "Enum") {
+      const key = enumKey(sym.name);
+      map.set(key, [...(map.get(key) ?? []), sym]);
+    }
+    enumsByBaseName.set(idx, map);
+  }
+  const visible = idx.visibleProjects.get(owner.projectId) ?? new Set([owner.projectId]);
+  const found = (map.get(enumKey(field.name)) ?? []).filter(sym => visible.has(sym.projectId));
+  return found.length === 1 ? found[0] : undefined;
+}
+
+interface EnumLink { symbol: SymbolRecord; via: string | null }
+const enumLinksCache = new WeakMap<SymbolIndex, Map<string, EnumLink[]>>();
+const LOOKUP_METHOD = /^(?:obterPor|buscarPor|encontrarPor|findBy|getBy|from|by|of|parse)([A-Z]\w*)$/;
+const GETTER_CHAIN = /^(?:this\.)?([a-z_]\w*)((?:\s*\.\s*(?:get|is)[A-Z]\w*\(\s*\))+)$/;
+const lowerFirst = (value: string) => value.charAt(0).toLowerCase() + value.slice(1);
+
+/**
+ * Vínculos provados pelo código: `Enum.obterPorId(req.getProprietario().getTipo())` e
+ * `Enum.X.getId().equals(req.getTipo())` ligam o campo `tipo` da classe do DTO ao enum.
+ * A cadeia de getters é resolvida a partir de um parâmetro ou campo tipado; sem isso, nada é ligado.
+ */
+function enumLinks(idx: SymbolIndex): Map<string, EnumLink[]> {
+  const cached = enumLinksCache.get(idx);
+  if (cached) return cached;
+  const links = new Map<string, EnumLink[]>();
+  for (const sym of idx.byId.values()) for (const method of sym.methods) for (const call of method.calls ?? []) {
+    const qualifier = call.qualifier ?? "";
+    if (!/^[A-Z]/.test(qualifier) || !call.arguments?.length) continue;
+    const [head, ...rest] = qualifier.split(".");
+    const isEquals = rest.length > 0 && (call.methodName === "equals" || call.methodName === "equalsIgnoreCase");
+    if (rest.length > 0 && !isEquals) continue;
+    const enumSymbol = resolveType(idx, head, sym);
+    if (enumSymbol?.kind !== "Enum") continue;
+    const via = isEquals ? /^(?:get|is)(\w+)\(\s*\)$/.exec(rest[rest.length - 1])?.[1] : LOOKUP_METHOD.exec(call.methodName)?.[1];
+    for (const raw of isEquals ? call.arguments.slice(0, 1) : call.arguments) {
+      const arg = raw.trim().replace(/^String\.valueOf\((.*)\)$/s, "$1").replace(/\.(?:toString|trim)\(\)$/, "");
+      const chain = GETTER_CHAIN.exec(arg);
+      if (!chain) continue;
+      const hops = [...chain[2].matchAll(/\.\s*((?:get|is)[A-Z]\w*)\(/g)].map(match => match[1]);
+      const type = method.typedParameters?.find(p => p.name === chain[1])?.paramType ?? sym.fields.find(f => f.name === chain[1])?.fieldType;
+      let current = type ? resolveType(idx, type, sym) : null;
+      for (const hop of hops.slice(0, -1)) {
+        const getter = current?.methods.find(m => m.name === hop && m.parameters.length === 0);
+        current = current && getter ? resolveType(idx, getter.returnType, current) : null;
+      }
+      const fieldName = lowerFirst(hops[hops.length - 1].replace(/^(?:get|is)/, "")).toLowerCase();
+      const field = current?.fields.find(f => f.name.toLowerCase() === fieldName);
+      if (!current || !field) continue;
+      const key = `${current.id}#${field.name}`;
+      const list = links.get(key) ?? [];
+      if (!list.some(link => link.symbol === enumSymbol)) links.set(key, [...list, { symbol: enumSymbol, via: via ? lowerFirst(via) : null }]);
+    }
+  }
+  enumLinksCache.set(idx, links);
+  return links;
+}
+
+/** Atributo do enum que o código usa para buscar o valor deste campo (obterPorId -> id), se provado. */
+export function enumLookupField(idx: SymbolIndex, owner: SymbolRecord, fieldName: string): string | null {
+  const proven = enumLinks(idx).get(`${owner.id}#${fieldName}`);
+  return proven?.length === 1 ? proven[0].via : null;
+}
+
+/** Enum de um campo: pelo tipo declarado (confirmado) ou, para códigos Integer/String, pelo nome. */
+export function enumSymbolForField(idx: SymbolIndex, owner: SymbolRecord, field: { name: string; fieldType: string }): SymbolRecord | null {
+  const child = resolveType(idx, field.fieldType, owner);
+  if (child) return enumValuesForType(field.fieldType, owner, child) ? child : null;
+  if (!CODE_TYPE.test(field.fieldType.trim())) return null;
+  const proven = enumLinks(idx).get(`${owner.id}#${field.name}`);
+  return (proven?.length === 1 ? proven[0].symbol : undefined) ?? enumByFieldName(idx, owner, field) ?? null;
 }
 
 export function buildFieldTree(
@@ -279,10 +400,24 @@ export function buildFieldTree(
       type: f.fieldType,
       required: f.required,
       maxLength: f.maxLength,
-      enumDeclaredValues: enumValuesForType(f.fieldType, sym, child),
+      ...((e) => e ? ((via) => ({ enumDeclaredValues: enumValues(e, via), enumSymbol: e, enumLookup: via }))(enumLookupField(idx, sym, f.name)) : {})(enumSymbolForField(idx, sym, f)),
       children: child && child.kind !== "Enum" ? buildFieldTree(idx, child, depth - 1, nextSeen) : [],
     };
   });
+}
+
+/** Campos com enum em qualquer profundidade, com o caminho como nome (ex.: alteracao.cobertura.tipoFranquia). */
+export function flattenEnumFields(fields: FieldNode[], prefix = ""): FieldNode[] {
+  return fields.flatMap(field => {
+    const path = prefix ? `${prefix}.${field.name}` : field.name;
+    return [...(field.enumDeclaredValues ? [{ ...field, name: path, children: [] }] : []), ...flattenEnumFields(field.children, path)];
+  });
+}
+
+/** Campos diretos mais os enums aninhados, sem repetir. */
+export function fieldsWithNestedEnums(fields: FieldNode[]): FieldNode[] {
+  const nested = flattenEnumFields(fields).filter(field => field.name.includes("."));
+  return [...fields, ...nested];
 }
 
 /* ------------------------------ Sequence model ----------------------------- */

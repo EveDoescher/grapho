@@ -1,5 +1,4 @@
 import { ROUTED_EDGE_TYPES } from "../shared/RoutedEdge";
-import { EnumValues } from "../shared/EnumValues";
 import {
   applyElkLayoutToGraph,
   buildElkGraphWithSeparatedPorts,
@@ -10,6 +9,7 @@ import {
   Background,
   BackgroundVariant,
   Controls,
+  useStore,
   Handle,
   MarkerType,
   MiniMap,
@@ -31,6 +31,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Code2,
   Cpu,
   Database,
@@ -45,6 +46,9 @@ import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import {
   buildFlowTree,
   buildFieldTree,
+  enumEntries,
+  type EnumEntry,
+  fieldsWithNestedEnums,
   buildSequence,
   enumValuesForType,
   indexSymbols,
@@ -61,7 +65,8 @@ import {
 import { readCssVar, readThemeColor } from "../../lib/palette";
 import { LanguageIcon, TechIconOnly } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
-import type { ProjectRecord } from "../../types/grapho";
+import { useMeasuredSizes, withMeasuredSizes } from "../../lib/useMeasuredSizes";
+import type { ProjectRecord, SymbolRecord } from "../../types/grapho";
 
 const elk = new ELK();
 
@@ -107,12 +112,12 @@ function layerAccent(stereotype: string): string {
 type FlowDataField = Pick<FieldNode, "name" | "type" | "required" | "enumDeclaredValues">;
 
 function previewFields(fields: FlowDataField[]) {
-  return [...fields].sort((a, b) => Number(!!b.enumDeclaredValues) - Number(!!a.enumDeclaredValues)).slice(0, 4);
+  return [...fields].sort((a, b) => Number(!!b.enumDeclaredValues) - Number(!!a.enumDeclaredValues)).slice(0, 6);
 }
 
 function dataFieldsHeight(fields: FlowDataField[]) {
-  return previewFields(fields).reduce((sum, field) => sum + (field.enumDeclaredValues ? 52 : 22), 0)
-    + (fields.length > 4 ? 18 : 0);
+  return previewFields(fields).length * 22
+    + (fields.length > previewFields(fields).length ? 18 : 0);
 }
 
 function FlowDataFields({ fields }: { fields: FlowDataField[] }) {
@@ -122,13 +127,15 @@ function FlowDataFields({ fields }: { fields: FlowDataField[] }) {
         <span className="min-w-0 truncate text-ink" title={field.name}>{field.name}{field.required && <span className="text-[var(--c-orange)]"> *</span>}</span>
         <span className="min-w-0 max-w-[50%] truncate text-ink-3" title={field.type}>{field.enumDeclaredValues && "Enum · "}{simpleType(field.type)}</span>
       </div>
-      {field.enumDeclaredValues && <EnumValues values={field.enumDeclaredValues} compact />}
     </div>)}
-    {fields.length > 4 && <div className="text-[10px] text-ink-3">+{fields.length - 4} campos</div>}
+    {fields.length > previewFields(fields).length && <div className="text-[10px] text-ink-3">+{fields.length - previewFields(fields).length} campos</div>}
   </div>;
 }
 
 interface FlowEntryData extends Record<string, unknown> {
+  enumCount?: number;
+  enumOpen?: boolean;
+  onToggleEnums?: () => void;
   protocol: "REST" | "SOAP" | "DIRECT";
   httpMethod: string | null;
   title: string;
@@ -140,6 +147,24 @@ interface FlowEntryData extends Record<string, unknown> {
   active: boolean;
   hasDtoSymbol: boolean;
   onValidatePayload: () => void;
+}
+
+function EnumToggle({ direction, behind, count, open, onToggle }: {
+  direction: FlowDirection; behind: boolean; count?: number; open?: boolean; onToggle?: () => void;
+}) {
+  if (!count || !onToggle) return null;
+  const horizontal = direction === "RIGHT";
+  const Arrow = horizontal ? (behind === !open ? ChevronLeft : ChevronRight) : (behind === !open ? ChevronUp : ChevronDown);
+  const place = horizontal ? (behind ? "-left-4 top-1/2 -translate-y-1/2" : "-right-4 top-1/2 -translate-y-1/2")
+    : (behind ? "-top-4 left-1/2 -translate-x-1/2" : "-bottom-4 left-1/2 -translate-x-1/2");
+  return (
+    <button type="button" className={`nodrag nopan absolute z-10 flex h-7 min-w-7 cursor-pointer items-center justify-center gap-0.5 rounded-full border px-1.5 text-[10px] font-bold ${place}`}
+      style={{ background: "var(--island-solid)", borderColor: "var(--c-violet)", color: "var(--c-violet)", boxShadow: "var(--shadow-island)" }}
+      title={open ? `Ocultar ${count} enum(s)` : `Mostrar ${count} enum(s)`} aria-expanded={open}
+      onClick={(e) => { e.stopPropagation(); onToggle(); }}>
+      <Arrow size={13} />{count}
+    </button>
+  );
 }
 
 const FlowEntryNode = memo(function FlowEntryNode({
@@ -215,8 +240,7 @@ const FlowEntryNode = memo(function FlowEntryNode({
                 {data.dtoName}
               </span>
             </div>
-            {data.dtoEnum && <EnumValues values={data.dtoEnum} compact />}
-            {data.dtoFields.length > 0 && <FlowDataFields fields={data.dtoFields} />}
+                        {data.dtoFields.length > 0 && <FlowDataFields fields={data.dtoFields} />}
             {data.hasDtoSymbol && (
               <button
                 type="button"
@@ -243,6 +267,14 @@ const FlowEntryNode = memo(function FlowEntryNode({
         type="source"
         position={outPos}
         style={{ width: 9, height: 9, background: c, border: "2px solid var(--island-solid)" }}
+      />
+      <EnumToggle direction={data.direction} behind count={data.enumCount} open={data.enumOpen} onToggle={data.onToggleEnums} />
+      <Handle
+        id="enum"
+        type="source"
+        position={data.direction === "RIGHT" ? Position.Left : Position.Top}
+        isConnectable={false}
+        style={{ width: 8, height: 8, background: "var(--c-violet)", border: "2px solid var(--island-solid)" }}
       />
     </div>
   );
@@ -661,6 +693,9 @@ const FlowDbNode = memo(function FlowDbNode({
 });
 
 interface FlowOutcomeData extends Record<string, unknown> {
+  enumCount?: number;
+  enumOpen?: boolean;
+  onToggleEnums?: () => void;
   variant: "return" | "exception";
   title: string;
   subtitle: string;
@@ -690,6 +725,14 @@ const FlowOutcomeNode = memo(function FlowOutcomeNode({
         position={inPos}
         style={{ width: 8, height: 8, background: c, border: "2px solid var(--island-solid)" }}
       />
+      <EnumToggle direction={data.direction} behind={false} count={data.enumCount} open={data.enumOpen} onToggle={data.onToggleEnums} />
+      <Handle
+        id="enum"
+        type="source"
+        position={data.direction === "RIGHT" ? Position.Right : Position.Bottom}
+        isConnectable={false}
+        style={{ width: 8, height: 8, background: "var(--c-violet)", border: "2px solid var(--island-solid)" }}
+      />
       <div className="flex items-center gap-2">
         {isReturn ? (
           <CheckCircle2 size={17} style={{ color: c }} className="shrink-0" />
@@ -709,15 +752,74 @@ const FlowOutcomeNode = memo(function FlowOutcomeNode({
 
       {isReturn && (data.enumDeclaredValues || data.fields.length > 0) && (
         <div className="mt-2.5 space-y-1 rounded-xl border border-line bg-field p-2">
-          {data.enumDeclaredValues && <EnumValues values={data.enumDeclaredValues} compact />}
-          <FlowDataFields fields={data.fields} />
+                    <FlowDataFields fields={data.fields} />
         </div>
       )}
     </div>
   );
 });
 
+interface FlowEnumData extends Record<string, unknown> {
+  name: string;
+  qualifiedName: string;
+  side: "entrada" | "saída";
+  uses: string[];
+  values: EnumEntry[];
+  direction: FlowDirection;
+  onInspect: () => void;
+}
+
+const FLOW_ENUM_WIDTH = 270;
+
+function FlowEnumCard({ data }: { data: FlowEnumData }) {
+  return (
+    <div className="shrink-0 rounded-2xl border border-dashed bg-island-solid p-3 [overflow-wrap:anywhere]"
+      style={{ width: FLOW_ENUM_WIDTH, borderColor: "var(--c-violet)", boxShadow: "var(--shadow-island)" }}>
+      <div className="text-[10px] font-semibold uppercase text-[var(--c-violet)]">Enum · tipo da {data.side}</div>
+      <div className="mt-1 flex items-center gap-2">
+        <SymbolIcon kind="Enum" size={16} />
+        <button type="button" className="nodrag nopan min-w-0 cursor-pointer text-left font-mono text-[12px] font-bold text-ink hover:underline"
+          title={data.qualifiedName} onClick={data.onInspect}>{data.name}</button>
+      </div>
+      <div className="mt-1 truncate text-[10.5px] text-ink-3" title={data.uses.join(" · ")}>
+        Usado em <span className="font-mono text-ink-2">{data.uses.join(" · ")}</span>
+      </div>
+      <ul className="nowheel mt-2 max-h-[292px] space-y-0.5 overflow-y-auto overscroll-contain rounded-lg border border-line bg-field p-1.5 text-[10.5px]">
+        {data.values.length ? data.values.map(value => (
+          <li key={value.name} className="flex min-h-6 items-baseline gap-2 px-1" title={value.description ?? undefined}>
+            <span className="min-w-8 shrink-0 rounded px-1.5 text-center font-mono text-[12px] font-bold text-ink"
+              style={{ background: "color-mix(in srgb, var(--c-violet) 22%, transparent)" }}>{value.code ?? "—"}</span>
+            <span className="min-w-0 font-mono text-ink-2">{value.name}{value.description && <span className="text-ink-3"> · {value.description}</span>}
+              {value.attributes.length > 0 && <span className="block text-[9.5px] text-ink-3">{value.attributes.map(a => `${a.name}: ${a.value}`).join(" · ")}</span>}</span>
+          </li>
+        )) : <li className="text-ink-3">Nenhum valor identificado</li>}
+      </ul>
+    </div>
+  );
+}
+
+interface FlowEnumStackData extends Record<string, unknown> {
+  cards: FlowEnumData[];
+  side: FlowEnumData["side"];
+  direction: FlowDirection;
+}
+
+// Uma pilha por nó dono: o CSS espaça os cards (gap fixo), então a altura real do conteúdo nunca causa sobreposição.
+const FlowEnumStackNode = memo(function FlowEnumStackNode({ data }: NodeProps<Node<FlowEnumStackData, "flowEnumStack">>) {
+  const inPos = data.side === "entrada"
+    ? (data.direction === "RIGHT" ? Position.Right : Position.Bottom)
+    : (data.direction === "RIGHT" ? Position.Left : Position.Top);
+  return (
+    <div className={`flex gap-5 ${data.direction === "RIGHT" ? "flex-col" : "flex-row"}`}>
+      <Handle type="target" position={inPos} isConnectable={false}
+        style={{ width: 8, height: 8, background: "var(--c-violet)", border: "2px solid var(--island-solid)" }} />
+      {data.cards.map(card => <FlowEnumCard key={card.qualifiedName} data={card} />)}
+    </div>
+  );
+});
+
 const FLOW_NODE_TYPES = {
+  flowEnumStack: FlowEnumStackNode,
   flowEntry: FlowEntryNode,
   flowOperation: FlowOperationNode,
   flowExternal: FlowExternalNode,
@@ -1038,11 +1140,14 @@ function FlowchartCanvasInner({
   const rawGraph = useMemo(() => {
     const nodes: (Node & { w: number; h: number })[] = [];
     const edges: Edge[] = [];
+    const enumNodes: (Node & { w: number; h: number })[] = [];
+    const enumEdges: Edge[] = [];
     const walkSteps: WalkableStep[] = [];
 
     const sky = readThemeColor("sky", "#5aa7ff");
     const jade = readThemeColor("jade", "#43c59a");
     const amber = readThemeColor("amber", "#eab04a");
+    const violet = readThemeColor("violet", "#a78bfa");
     const orange = readThemeColor("orange", "#f2905a");
     const teal = readThemeColor("teal", "#42c3cf");
     const rose = readThemeColor("rose", "#f0768a");
@@ -1112,7 +1217,7 @@ function FlowchartCanvasInner({
     const dtoSymbol = activeEntry?.bodySymbol ?? null;
     const dtoName = activeEntry?.bodyParam?.type ?? null;
     const dtoEnum = dtoName ? enumValuesForType(dtoName, rootTree.symbol, dtoSymbol) : undefined;
-    const dtoFields = idx && dtoSymbol && dtoSymbol.kind !== "Enum" ? buildFieldTree(idx, dtoSymbol, 1) : [];
+    const dtoFields = idx && dtoSymbol && dtoSymbol.kind !== "Enum" ? fieldsWithNestedEnums(buildFieldTree(idx, dtoSymbol, 6)) : [];
     const otherParams = (activeEntry?.otherParams ?? rootMethod?.parameters.map((raw, index) => parseParam(raw, rootMethod.typedParameters?.[index])) ?? [])
       .map(parameter => ({
         name: activeEntry ? `[${parameter.source}] ${parameter.name}` : parameter.name,
@@ -1121,8 +1226,29 @@ function FlowchartCanvasInner({
         enumDeclaredValues: idx ? enumValuesForType(parameter.type, rootTree.symbol, resolveType(idx, parameter.type, rootTree.symbol)) : undefined,
       }));
 
+    const addEnumCards = (ownerId: string, side: FlowEnumData["side"], found: { symbol: SymbolRecord; use: string; lookup?: string | null }[]) => {
+      const byEnum = new Map<string, { symbol: SymbolRecord; uses: string[]; lookup?: string | null }>();
+      for (const { symbol, use, lookup } of found) {
+        const entry = byEnum.get(symbol.id) ?? { symbol, uses: [], lookup };
+        if (!entry.uses.includes(use)) entry.uses.push(use);
+        byEnum.set(symbol.id, entry);
+      }
+      for (const { symbol, uses, lookup } of byEnum.values()) {
+        const id = `enum::${ownerId}::${symbol.id}`;
+        const values = enumEntries(symbol, lookup);
+        enumNodes.push({
+          id, type: "flowEnum", position: { x: 0, y: 0 }, w: FLOW_ENUM_WIDTH, h: 0,
+          data: {
+            name: symbol.name, qualifiedName: [symbol.packageName, symbol.name].filter(Boolean).join("."),
+            side, uses, values, direction, onInspect: () => focusSymbolInTab(symbol.id, "class-diagram"),
+          },
+        });
+        enumEdges.push({ ...makeEdge(`e::${id}`, ownerId, id, violet, undefined, true), sourceHandle: "enum" });
+      }
+    };
+
     const entryNodeId = "flow-entry-port";
-    const entryH = 128 + (dtoName ? 68 + dataFieldsHeight(dtoFields) + (dtoEnum ? 32 : 0) : 0)
+    const entryH = 128 + (dtoName ? 68 + dataFieldsHeight(dtoFields) : 0)
       + (otherParams.length ? 44 + dataFieldsHeight(otherParams) : 0);
     nodes.push({
       id: entryNodeId,
@@ -1152,6 +1278,14 @@ function FlowchartCanvasInner({
         },
       },
     });
+    addEnumCards(entryNodeId, "entrada", [
+      ...(dtoSymbol?.kind === "Enum" && dtoEnum ? [{ symbol: dtoSymbol, use: "corpo da requisição" }] : []),
+      ...dtoFields.flatMap(field => field.enumSymbol ? [{ symbol: field.enumSymbol, use: field.name, lookup: field.enumLookup }] : []),
+      ...(idx ? (activeEntry?.otherParams ?? []).flatMap(parameter => {
+        const symbol = resolveType(idx, parameter.type, rootTree.symbol);
+        return symbol && enumValuesForType(parameter.type, rootTree.symbol, symbol) ? [{ symbol, use: `[${parameter.source}] ${parameter.name}` }] : [];
+      }) : []),
+    ]);
 
     let stepCounter = 0;
 
@@ -1388,7 +1522,7 @@ function FlowchartCanvasInner({
       (idx && returnType !== "void"
         ? resolveType(idx, returnType, rootTree.symbol)
         : null);
-    const respFields = idx && responseSymbol && responseSymbol.kind !== "Enum" ? buildFieldTree(idx, responseSymbol, 1) : [];
+    const respFields = idx && responseSymbol && responseSymbol.kind !== "Enum" ? fieldsWithNestedEnums(buildFieldTree(idx, responseSymbol, 6)) : [];
     const responseEnum = enumValuesForType(returnType, rootTree.symbol, responseSymbol);
     const outId = "flow-return-outcome";
     nodes.push({
@@ -1396,7 +1530,7 @@ function FlowchartCanvasInner({
       type: "flowOutcome",
       position: { x: 0, y: 0 },
       w: 286,
-      h: 112 + dataFieldsHeight(respFields) + (responseEnum ? 40 : 0),
+      h: 112 + dataFieldsHeight(respFields),
       data: {
         variant: "return",
         title: simpleType(returnType),
@@ -1416,7 +1550,12 @@ function FlowchartCanvasInner({
       )
     );
 
-    return { nodes, edges, walkSteps };
+    addEnumCards(outId, "saída", [
+      ...(responseSymbol?.kind === "Enum" && responseEnum ? [{ symbol: responseSymbol, use: "tipo de retorno" }] : []),
+      ...respFields.flatMap(field => field.enumSymbol ? [{ symbol: field.enumSymbol, use: field.name, lookup: field.enumLookup }] : []),
+    ]);
+
+    return { nodes, edges, enumNodes, enumEdges, walkSteps };
   }, [
     rootTree,
     activeEntry,
@@ -1440,13 +1579,15 @@ function FlowchartCanvasInner({
   }, [rawGraph.walkSteps, onWalkStepsReady]);
 
   // Run ELK layered layout with generous spacing so nodes and labels never collide
+  const measured = useMeasuredSizes(rawGraph.nodes.map((n) => n.id));
   useEffect(() => {
     let cancelled = false;
 
     const runLayout = async () => {
+      const nodes = withMeasuredSizes(rawGraph.nodes, measured);
       const graph = buildElkGraphWithSeparatedPorts(
         "execution-flow-root",
-        rawGraph.nodes.map((n) => ({ id: n.id, width: n.w, height: n.h })),
+        nodes.map((n) => ({ id: n.id, width: n.w, height: n.h })),
         rawGraph.edges,
         direction,
         LABEL_CLEARANCE,
@@ -1458,12 +1599,12 @@ function FlowchartCanvasInner({
 
       const { posMap, edges: routedEdges } = applyElkLayoutToGraph(
         laidOut,
-        rawGraph.nodes,
+        nodes,
         rawGraph.edges
       );
 
       setLayoutNodes(
-        rawGraph.nodes.map((n) => ({
+        nodes.map((n) => ({
           ...n,
           position: posMap.get(n.id) ?? { x: 0, y: 0 },
         }))
@@ -1475,7 +1616,7 @@ function FlowchartCanvasInner({
     return () => {
       cancelled = true;
     };
-  }, [rawGraph, direction]);
+  }, [rawGraph, direction, measured]);
 
   // Fit view when root flow changes
   useEffect(() => {
@@ -1511,11 +1652,61 @@ function FlowchartCanvasInner({
 
   const dotColor = readCssVar("canvas-dot", "rgba(255,255,255,0.08)");
 
+  const [openEnumOwners, setOpenEnumOwners] = useState<Set<string>>(() => new Set());
+  const toggleEnumOwner = useCallback((id: string) => setOpenEnumOwners(prev => {
+    const next = new Set(prev);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  }), []);
+  const ownerOf = (cardId: string) => cardId.split("::")[1];
+
+  const enumOwners = useMemo(() => [...new Set(rawGraph.enumNodes.map(card => ownerOf(card.id)))], [rawGraph.enumNodes]);
+  const measuredStackHeights = useStore((state) =>
+    enumOwners.map(id => Math.round(state.nodeLookup.get(`enumstack::${id}`)?.measured?.height ?? 0)).join("|"));
+
+  // Pilha de cards junto do nó dono, no lado oposto ao fluxo: atrás da entrada e depois do retorno.
+  const enumLane = useMemo(() => {
+    if (!layoutNodes.length) return { nodes: [] as Node[], edges: [] as Edge[] };
+    const GAP = 64;
+    const heights = measuredStackHeights.split("|");
+    const nodes: Node[] = [];
+    const edges: Edge[] = [];
+    enumOwners.forEach((ownerId, i) => {
+      if (!openEnumOwners.has(ownerId)) return;
+      const owner = layoutNodes.find(n => n.id === ownerId) as (Node & { w: number; h: number }) | undefined;
+      if (!owner) return;
+      const cards = rawGraph.enumNodes.filter(card => ownerOf(card.id) === ownerId).map(card => card.data as FlowEnumData);
+      const side = cards[0].side;
+      const behind = side === "entrada";
+      const { x, y } = owner.position;
+      const height = Number(heights[i]) || 300;
+      const id = `enumstack::${ownerId}`;
+      nodes.push({
+        id, type: "flowEnumStack", data: { cards, side, direction },
+        position: direction === "RIGHT"
+          ? { x: behind ? x - GAP - FLOW_ENUM_WIDTH : x + owner.w + GAP, y }
+          : { x, y: behind ? y - GAP - height : y + owner.h + GAP },
+      });
+      const template = rawGraph.enumEdges.find(edge => ownerOf(edge.target) === ownerId);
+      if (template) edges.push({ ...template, id: `e::${id}`, target: id });
+    });
+    return { nodes, edges };
+  }, [openEnumOwners, enumOwners, measuredStackHeights, rawGraph.enumNodes, rawGraph.enumEdges, layoutNodes, direction]);
+
+  const displayNodes = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const card of rawGraph.enumNodes) counts.set(ownerOf(card.id), (counts.get(ownerOf(card.id)) ?? 0) + 1);
+    const withToggle = layoutNodes.map(n => counts.has(n.id)
+      ? { ...n, data: { ...n.data, enumCount: counts.get(n.id), enumOpen: openEnumOwners.has(n.id), onToggleEnums: () => toggleEnumOwner(n.id) } }
+      : n);
+    return enumLane.nodes.length ? [...withToggle, ...enumLane.nodes] : withToggle;
+  }, [layoutNodes, rawGraph.enumNodes, openEnumOwners, enumLane.nodes, toggleEnumOwner]);
+
   return (
     <ReactFlow
       edgeTypes={ROUTED_EDGE_TYPES}
-      nodes={layoutNodes}
-      edges={layoutEdges}
+      nodes={displayNodes}
+      edges={enumLane.edges.length ? [...layoutEdges, ...enumLane.edges] : layoutEdges}
       nodeTypes={FLOW_NODE_TYPES}
       onNodeClick={(_, node) => {
         const stepIdx = rawGraph.walkSteps.findIndex((s) => s.nodeId === node.id);
