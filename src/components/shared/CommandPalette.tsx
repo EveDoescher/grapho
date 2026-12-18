@@ -139,7 +139,7 @@ export function CommandPalette() {
       setFilterProjectId(item.projectId);
       setActiveTab(item.tab);
     } else if (item.symbolId) {
-      focusSymbolInTab(item.symbolId, opensContract ? "entrypoints" : item.tab, item.methodName, !entriesOnly);
+      focusSymbolInTab(item.symbolId, opensContract ? "entrypoints" : item.tab, item.methodName);
       if (opensContract) void loadProjection();
     }
     setOpen(false);

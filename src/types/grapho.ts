@@ -118,7 +118,6 @@ export type WorkspaceTab =
 
 export type ToolRailSection = "projects" | "entrypoints" | "classes" | "boundaries";
 
-export type InspectorTab = "contract" | "payload-studio" | "source";
 
 export interface EnvironmentRecord {
   id: number;

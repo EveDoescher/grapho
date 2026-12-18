@@ -93,8 +93,7 @@ export function ContractSpecification({ entry, idx, onTest }: { entry: EntryPoin
 
   const openSource = () => {
     const state = useWorkspaceStore.getState();
-    state.inspectSymbol(entry.symbol.id, entry.method.id);
-    state.setInspectorTab("source");
+    state.openSource(entry.symbol.id, entry.method.id);
   };
 
   return <div className="min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]">

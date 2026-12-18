@@ -25,7 +25,7 @@ const HTTP_COLORS: Record<string, string> = {
 export function Sidebar({ width }: { width: number }) {
   const snapshot = useWorkspaceStore((s) => s.activeSnapshot);
   const activeTab = useWorkspaceStore((s) => s.activeTab);
-  const inspectSymbol = useWorkspaceStore((s) => s.inspectSymbol);
+  const openSource = useWorkspaceStore((s) => s.openSource);
   const railSection = activeTab === "projects" ? "projects" : activeTab === "systems" ? "boundaries" : activeTab === "entrypoints" || activeTab === "flow" ? "entrypoints" : "classes";
   const searchQuery = useWorkspaceStore((s) => s.searchQuery);
   const filterProjectId = useWorkspaceStore((s) => s.filterProjectId);
@@ -35,10 +35,10 @@ export function Sidebar({ width }: { width: number }) {
   const showSupportLayer = useWorkspaceStore((s) => s.showSupportLayer);
 
   const setSearchQuery = useWorkspaceStore((s) => s.setSearchQuery);
-  const setFilterProjectId = useWorkspaceStore((s) => s.setFilterProjectId);
   const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
 
   const [closedGroups, setClosedGroups] = useState<Set<string>>(() => new Set((snapshot?.projects ?? []).map(project => `proj-${project.id}`)));
+  const [showOtherMethods, setShowOtherMethods] = useState(false);
 
   const toggleGroup = (key: string) =>
     setClosedGroups((prev) => {
@@ -167,12 +167,13 @@ export function Sidebar({ width }: { width: number }) {
           type="button"
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
           aria-current={selected ? "true" : undefined}
-          onClick={() => activeTab === "class-diagram" ? focusSymbolInTab(sym.id, "class-diagram", null, false) : inspectSymbol(sym.id, null)}
+          onClick={() => activeTab === "class-diagram" || activeTab === "layers"
+            ? focusSymbolInTab(sym.id, activeTab, null, false)
+            : openSource(sym.id)}
         >
           <SymbolIcon kind={sym.kind} size={16} />
           <span className="truncate text-[12px] font-medium text-ink">{sym.name}</span>
         </button>
-        {selected && activeTab !== "class-diagram" && <button type="button" className="btn btn-ghost !h-6 !px-2 !text-[10px]" onClick={() => focusSymbolInTab(sym.id, "class-diagram", null)}>Abrir classe</button>}
 
       </div>
     );
@@ -181,33 +182,11 @@ export function Sidebar({ width }: { width: number }) {
   return (
     <aside
       style={{ width }}
+      aria-label="Explorador"
       className="workspace-explorer island flex h-full shrink-0 flex-col overflow-hidden select-none"
     >
-      {/* Header + Optional Project Scope Filter */}
-      <div className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-line px-3">
-        <span className="panel-title truncate">{titles[railSection]}</span>
-        {projects.length > 1 && activeTab !== "systems" && (
-          <select
-            aria-label="Filtrar projeto"
-            value={filterProjectId ?? ""}
-            onChange={(e) =>
-              setFilterProjectId(e.target.value ? Number(e.target.value) : null)
-            }
-            className="input !h-6 !w-auto max-w-[130px] !px-1.5 !text-[11px]"
-          >
-            <option value="">Todos ({projects.length})</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
-
-      <p className="m-0 border-b border-line px-3 py-2 text-[11px] leading-relaxed text-ink-2">{activeTab === "projects" ? "Explore pacotes e selecione um elemento para ver os detalhes." : activeTab === "systems" ? "Escolha um projeto e expanda os grupos para ver referências." : activeTab === "entrypoints" ? "Selecione uma entrada para examinar seu contrato nesta visão." : activeTab === "flow" ? "Selecione uma entrada ou método para acompanhar seu fluxo." : activeTab === "layers" ? "Selecione um elemento para destacá-lo nas camadas." : "Selecione uma classe para abrir seu diagrama."}</p>
-      {/* Filter Bar */}
-      <div className="shrink-0 border-b border-line p-2">
+      <div className="shrink-0 space-y-3 border-b border-line p-3">
+        <h2 className="m-0 text-balance text-sm font-semibold text-ink">{titles[railSection]}</h2>
         <div className="relative">
           <Search
             size={14}
@@ -217,9 +196,9 @@ export function Sidebar({ width }: { width: number }) {
           <input
             type="search"
             aria-label="Filtrar itens do explorador"
-            className="input !h-7"
+            className="input"
             style={{ paddingLeft: 30 }}
-            placeholder="Filtrar nesta lista..."
+            placeholder="Filtrar itens da lista"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -227,37 +206,48 @@ export function Sidebar({ width }: { width: number }) {
       </div>
 
       {/* Tree Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-        {q && <button type="button" className="btn btn-ghost mb-2 w-full justify-start" onClick={() => setSearchQuery("")}>Limpar filtro: {searchQuery}</button>}
+      <div className="workspace-tree min-h-0 flex-1 overflow-y-auto p-2.5">
+        {activeTab === "flow" && (
+          <details className="mb-2 border-b border-line pb-2" onToggle={event => setShowOtherMethods(event.currentTarget.open)}>
+            <summary className="row cursor-pointer px-2 py-2 text-xs font-semibold text-ink">Métodos internos</summary>
+            {showOtherMethods && scopedSymbols.map(sym => {
+              const methods = sym.methods.filter(method => !method.httpMethod && !method.soapOperation && (!q || `${sym.name} ${method.name}`.toLowerCase().includes(q)));
+              if (!methods.length) return null;
+              return (
+                <details key={sym.id} open={q ? true : undefined} className="group mt-1">
+                  <summary className="row flex cursor-pointer items-center gap-2 px-2 py-1.5 text-xs text-ink-2">
+                    <ChevronRight size={13} className="shrink-0 group-open:rotate-90" />
+                    <span className="min-w-0 flex-1 truncate">{sym.name}</span>
+                    <span className="chip">{methods.length}</span>
+                  </summary>
+                  {methods.map(method => (
+                    <button key={method.id} type="button" className="row block w-full truncate px-4 py-1.5 text-left font-mono text-[11px] text-ink"
+                      aria-current={selectedSymbolId === sym.id && selectedMethodName === method.id ? "true" : undefined}
+                      onClick={() => focusSymbolInTab(sym.id, "flow", method.id, false)}>
+                      {method.signature || `${method.name}()`}
+                    </button>
+                  ))}
+                </details>
+              );
+            })}
+          </details>
+        )}
         {/* 1. PROJECTS & PACKAGES TREE */}
         {railSection === "projects" && (
           <div className="space-y-1">
-            {projectPackagesTree.length === 0 && <p className="m-0 px-3 py-2 text-[12px] text-ink-2">Nenhum projeto neste filtro. Use “Adicionar projeto” no topo ou limpe o filtro.</p>}
+            {projectPackagesTree.length === 0 && <p className="m-0 px-2 py-2 text-pretty text-xs text-ink-2">{projects.length ? "Nenhum projeto neste filtro." : "Adicione um projeto na visão Projetos."}</p>}
             {projectPackagesTree.map(({ proj, packages }) => {
               const projClosed = closedGroups.has(`proj-${proj.id}`) && !q;
               return (
                 <div key={proj.id} className="rounded-lg border border-line bg-island-2/40 p-1">
-                  <div className="flex items-center gap-1.5 px-1.5 py-1.5">
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-icon !h-5 !w-5 shrink-0"
-                      aria-label={`${projClosed ? "Expandir" : "Recolher"} projeto ${proj.name}`}
-                      aria-expanded={!projClosed}
-                      onClick={() => toggleGroup(`proj-${proj.id}`)}
-                    >
+                  <button type="button" className="row flex w-full items-center gap-2 px-2 py-2 text-left" aria-expanded={!projClosed} onClick={() => toggleGroup(`proj-${proj.id}`)}>
                       {projClosed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                    </button>
                     <LanguageIcon
                       language={proj.primaryLanguage}
                       version={proj.languageVersion}
                       size={28}
                     />
-                    <button
-                      type="button"
-                      className="min-w-0 flex-1 cursor-pointer text-left"
-                      onClick={() => setFilterProjectId(filterProjectId === proj.id ? null : proj.id)}
-                      aria-pressed={filterProjectId === proj.id}
-                    >
+                    <span className="min-w-0 flex-1">
                       <div className="truncate text-[12.5px] font-semibold text-ink">
                         {proj.name}
                       </div>
@@ -267,8 +257,8 @@ export function Sidebar({ width }: { width: number }) {
                           <TechIconOnly key={t} tech={t} size={16} />
                         ))}
                       </div>
-                    </button>
-                  </div>
+                    </span>
+                  </button>
 
                   {!projClosed && packages.length === 0 && <p className="m-0 px-3 py-2 text-[11px] text-ink-2">{q ? "Nenhum pacote ou classe corresponde à busca." : "Nenhuma estrutura indexada neste projeto."}</p>}
                   {!projClosed && (
@@ -434,7 +424,6 @@ export function Sidebar({ width }: { width: number }) {
           </div>
         )}
 
-        {activeTab === "flow" && <section className="mt-3 border-t border-line pt-3"><h3 className="panel-title px-2">Outros métodos</h3><p className="m-0 px-2 py-1 text-[11px] leading-relaxed text-ink-3">Expanda uma classe para escolher um método que não é uma entrada.</p>{scopedSymbols.map(sym => ({ sym, methods: sym.methods.filter(method => !method.httpMethod && !method.soapOperation && (!q || `${sym.name} ${method.name}`.toLowerCase().includes(q))) })).filter(group => group.methods.length > 0).map(({sym, methods}) => <details key={sym.id} open={q ? true : undefined} className="group mt-1"><summary className="row flex cursor-pointer items-center gap-2 px-2 py-1.5 text-[11px] font-semibold text-ink-2"><ChevronRight size={13} className="shrink-0 text-ink-3 transition-transform group-open:rotate-90" /><span className="min-w-0 flex-1 truncate">{sym.name}</span><span className="chip">{methods.length}</span></summary>{methods.map(method => <button key={method.id} type="button" className="row block w-full truncate px-4 py-1.5 text-left font-mono text-[11px] text-ink" onClick={() => focusSymbolInTab(sym.id, "flow", method.id, false)}>{method.signature || `${method.name}()`}</button>)}</details>)}</section>}
         {/* 3. CLASSES GROUPED BY NATURE */}
         {railSection === "classes" && (
           <div className="space-y-1.5">
@@ -482,7 +471,6 @@ export function Sidebar({ width }: { width: number }) {
         {/* 4. EXTERNAL INTEGRATIONS & DATABASE RESOURCES */}
         {railSection === "boundaries" && (
           <div className="space-y-2">
-            <div className="space-y-1 border-b border-line pb-3"><div className="panel-title px-2">Projetos ({projects.length})</div>{projects.map(project => <button key={project.id} type="button" className="row flex w-full items-center gap-2 px-2 py-1.5 text-left text-[12px] text-ink" aria-pressed={filterProjectId === project.id} onClick={() => setFilterProjectId(filterProjectId === project.id ? null : project.id)}><LanguageIcon language={project.primaryLanguage} size={22} /><span className="truncate">{project.name}</span></button>)}</div>
             {cicsTargets.length + sqlTables.length + daoClasses.length + externalApis.length === 0 && <p className="m-0 px-2 py-2 text-[12px] text-ink-2">Nenhuma integração ou recurso de dados corresponde ao filtro.</p>}
             {/* CICS / Mainframe */}
             {cicsTargets.length > 0 && (
@@ -496,7 +484,7 @@ export function Sidebar({ width }: { width: number }) {
                   <button
                     key={b.id}
                     type="button"
-                    onClick={() => inspectSymbol(b.sourceSymbolId, null)}
+                    onClick={() => openSource(b.sourceSymbolId)}
                     className="row flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
                   >
                     <BoundaryIcon kind="CICS" size={15} />
@@ -525,7 +513,7 @@ export function Sidebar({ width }: { width: number }) {
                   <button
                     key={b.id}
                     type="button"
-                    onClick={() => inspectSymbol(b.sourceSymbolId, null)}
+                    onClick={() => openSource(b.sourceSymbolId)}
                     className="row flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
                   >
                     <Database size={14} style={{ color: "var(--c-teal)" }} className="shrink-0" />
@@ -566,7 +554,7 @@ export function Sidebar({ width }: { width: number }) {
                   <button
                     key={b.id}
                     type="button"
-                    onClick={() => inspectSymbol(b.sourceSymbolId, null)}
+                    onClick={() => openSource(b.sourceSymbolId)}
                     className="row flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
                   >
                     <BoundaryIcon kind={b.boundaryKind} size={15} />

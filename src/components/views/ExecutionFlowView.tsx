@@ -4,18 +4,19 @@ import {
   buildElkGraphWithSeparatedPorts,
   LABEL_CLEARANCE,
 } from "../../lib/edgeRouting";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
   Controls,
+  getViewportForBounds,
   useStore,
   Handle,
   MarkerType,
-  MiniMap,
   Position,
   ReactFlow,
   ReactFlowProvider,
+  ViewportPortal,
   useReactFlow,
   type Edge,
   type Node,
@@ -49,7 +50,6 @@ import {
   enumEntries,
   type EnumEntry,
   fieldsWithNestedEnums,
-  buildSequence,
   enumValuesForType,
   indexSymbols,
   layerOf,
@@ -60,18 +60,17 @@ import {
   type EntryPoint,
   type FieldNode,
   type FlowTreeNode,
-  type Sequence,
 } from "../../lib/flowModel";
 import { readCssVar, readThemeColor } from "../../lib/palette";
 import { LanguageIcon, TechIconOnly } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
 import { useMeasuredSizes, withMeasuredSizes } from "../../lib/useMeasuredSizes";
+import { placeFlowEnum } from "../../lib/flowEnumPlacement";
 import type { ProjectRecord, SymbolRecord } from "../../types/grapho";
 
 const elk = new ELK();
 
 type FlowDirection = "RIGHT" | "DOWN";
-type FlowPerspective = "flowchart" | "sequence";
 
 function verbAccent(verb?: string | null): string {
   switch ((verb ?? "").toUpperCase()) {
@@ -134,8 +133,6 @@ function FlowDataFields({ fields }: { fields: FlowDataField[] }) {
 
 interface FlowEntryData extends Record<string, unknown> {
   enumCount?: number;
-  enumOpen?: boolean;
-  onToggleEnums?: () => void;
   protocol: "REST" | "SOAP" | "DIRECT";
   httpMethod: string | null;
   title: string;
@@ -149,26 +146,31 @@ interface FlowEntryData extends Record<string, unknown> {
   onValidatePayload: () => void;
 }
 
-function EnumToggle({ direction, behind, count, open, onToggle }: {
-  direction: FlowDirection; behind: boolean; count?: number; open?: boolean; onToggle?: () => void;
+const OpenFlowEnums = createContext<{ open: ReadonlySet<string>; toggle: (id: string) => void } | null>(null);
+
+function EnumToggle({ ownerId, direction, behind, count }: {
+  ownerId: string; direction: FlowDirection; behind: boolean; count?: number;
 }) {
-  if (!count || !onToggle) return null;
+  const enums = useContext(OpenFlowEnums);
+  if (!count || !enums) return null;
+  const open = enums.open.has(ownerId);
   const horizontal = direction === "RIGHT";
-  const Arrow = horizontal ? (behind === !open ? ChevronLeft : ChevronRight) : (behind === !open ? ChevronUp : ChevronDown);
+  const Arrow = horizontal ? (behind ? ChevronLeft : ChevronRight) : (behind ? ChevronUp : ChevronDown);
   const place = horizontal ? (behind ? "-left-4 top-1/2 -translate-y-1/2" : "-right-4 top-1/2 -translate-y-1/2")
     : (behind ? "-top-4 left-1/2 -translate-x-1/2" : "-bottom-4 left-1/2 -translate-x-1/2");
   return (
     <button type="button" className={`nodrag nopan absolute z-10 flex h-7 min-w-7 cursor-pointer items-center justify-center gap-0.5 rounded-full border px-1.5 text-[10px] font-bold ${place}`}
       style={{ background: "var(--island-solid)", borderColor: "var(--c-violet)", color: "var(--c-violet)", boxShadow: "var(--shadow-island)" }}
-      title={open ? `Ocultar ${count} enum(s)` : `Mostrar ${count} enum(s)`} aria-expanded={open}
-      onClick={(e) => { e.stopPropagation(); onToggle(); }}>
-      <Arrow size={13} />{count}
+      aria-label={`${open ? "Recolher" : "Expandir"} ${count} ${count === 1 ? "enum" : "enums"}`} aria-expanded={open}
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => { event.stopPropagation(); enums.toggle(ownerId); }}>
+      <Arrow size={13} className={open ? "rotate-180" : undefined} />{count}
     </button>
   );
 }
 
 const FlowEntryNode = memo(function FlowEntryNode({
-  data,
+  id, data,
 }: NodeProps<Node<FlowEntryData, "flowEntry">>) {
   const accent =
     data.protocol === "REST"
@@ -251,7 +253,7 @@ const FlowEntryNode = memo(function FlowEntryNode({
                 }}
               >
                 <FileJson2 size={12} style={{ color: "var(--c-amber)" }} />
-                Gerar e verificar dados de teste
+                Abrir dados de teste do contrato
               </button>
             )}
           </div>
@@ -268,14 +270,7 @@ const FlowEntryNode = memo(function FlowEntryNode({
         position={outPos}
         style={{ width: 9, height: 9, background: c, border: "2px solid var(--island-solid)" }}
       />
-      <EnumToggle direction={data.direction} behind count={data.enumCount} open={data.enumOpen} onToggle={data.onToggleEnums} />
-      <Handle
-        id="enum"
-        type="source"
-        position={data.direction === "RIGHT" ? Position.Left : Position.Top}
-        isConnectable={false}
-        style={{ width: 8, height: 8, background: "var(--c-violet)", border: "2px solid var(--island-solid)" }}
-      />
+      <EnumToggle ownerId={id} direction={data.direction} behind count={data.enumCount} />
     </div>
   );
 });
@@ -694,8 +689,6 @@ const FlowDbNode = memo(function FlowDbNode({
 
 interface FlowOutcomeData extends Record<string, unknown> {
   enumCount?: number;
-  enumOpen?: boolean;
-  onToggleEnums?: () => void;
   variant: "return" | "exception";
   title: string;
   subtitle: string;
@@ -705,7 +698,7 @@ interface FlowOutcomeData extends Record<string, unknown> {
 }
 
 const FlowOutcomeNode = memo(function FlowOutcomeNode({
-  data,
+  id, data,
 }: NodeProps<Node<FlowOutcomeData, "flowOutcome">>) {
   const isReturn = data.variant === "return";
   const c = isReturn ? "var(--c-jade)" : "var(--c-rose)";
@@ -724,14 +717,6 @@ const FlowOutcomeNode = memo(function FlowOutcomeNode({
         type="target"
         position={inPos}
         style={{ width: 8, height: 8, background: c, border: "2px solid var(--island-solid)" }}
-      />
-      <EnumToggle direction={data.direction} behind={false} count={data.enumCount} open={data.enumOpen} onToggle={data.onToggleEnums} />
-      <Handle
-        id="enum"
-        type="source"
-        position={data.direction === "RIGHT" ? Position.Right : Position.Bottom}
-        isConnectable={false}
-        style={{ width: 8, height: 8, background: "var(--c-violet)", border: "2px solid var(--island-solid)" }}
       />
       <div className="flex items-center gap-2">
         {isReturn ? (
@@ -755,17 +740,17 @@ const FlowOutcomeNode = memo(function FlowOutcomeNode({
                     <FlowDataFields fields={data.fields} />
         </div>
       )}
+      <EnumToggle ownerId={id} direction={data.direction} behind={false} count={data.enumCount} />
     </div>
   );
 });
 
-interface FlowEnumData extends Record<string, unknown> {
+interface FlowEnumData {
   name: string;
   qualifiedName: string;
   side: "entrada" | "saída";
   uses: string[];
   values: EnumEntry[];
-  direction: FlowDirection;
   onInspect: () => void;
 }
 
@@ -798,28 +783,7 @@ function FlowEnumCard({ data }: { data: FlowEnumData }) {
   );
 }
 
-interface FlowEnumStackData extends Record<string, unknown> {
-  cards: FlowEnumData[];
-  side: FlowEnumData["side"];
-  direction: FlowDirection;
-}
-
-// Uma pilha por nó dono: o CSS espaça os cards (gap fixo), então a altura real do conteúdo nunca causa sobreposição.
-const FlowEnumStackNode = memo(function FlowEnumStackNode({ data }: NodeProps<Node<FlowEnumStackData, "flowEnumStack">>) {
-  const inPos = data.side === "entrada"
-    ? (data.direction === "RIGHT" ? Position.Right : Position.Bottom)
-    : (data.direction === "RIGHT" ? Position.Left : Position.Top);
-  return (
-    <div className={`flex gap-5 ${data.direction === "RIGHT" ? "flex-col" : "flex-row"}`}>
-      <Handle type="target" position={inPos} isConnectable={false}
-        style={{ width: 8, height: 8, background: "var(--c-violet)", border: "2px solid var(--island-solid)" }} />
-      {data.cards.map(card => <FlowEnumCard key={card.qualifiedName} data={card} />)}
-    </div>
-  );
-});
-
 const FLOW_NODE_TYPES = {
-  flowEnumStack: FlowEnumStackNode,
   flowEntry: FlowEntryNode,
   flowOperation: FlowOperationNode,
   flowExternal: FlowExternalNode,
@@ -828,263 +792,54 @@ const FLOW_NODE_TYPES = {
   flowOutcome: FlowOutcomeNode,
 };
 
-/* ============================================================================
-   2. VECTOR SVG SEQUENCE DIAGRAM PERSPECTIVE
-   ============================================================================ */
-
-function splitSvgLines(text: string, maxChars: number): string[] {
-  if (text.length <= maxChars) return [text];
-  const mid = Math.ceil(text.length / 2);
-  return [text.slice(0, maxChars), text.slice(maxChars, maxChars * 2 + mid)];
-}
-
-function VectorSequenceDiagram({
-  sequence,
-  activeStepIndex,
-  onPickStep,
-}: {
-  sequence: Sequence;
-  activeStepIndex: number | null;
-  onPickStep: (idx: number, symbolId?: string, methodName?: string) => void;
-}) {
-  const maxLabelLen = Math.max(
-    22,
-    ...sequence.participants.map((p) => p.label.length)
-  );
-  const colW = Math.max(236, Math.min(320, maxLabelLen * 8 + 44));
-  const padX = 48;
-  const headerY = 24;
-  const headerH = 72;
-  const startY = headerY + headerH + 38;
-  const rowHeights = sequence.steps.map(step => Math.max(104,
-    48 + [step.label, step.condition, step.detail].filter(Boolean)
-      .reduce((height, text) => height + Math.max(1, Math.ceil(text!.length / 32)) * 16, 0)));
-  const rowOffsets: number[] = [];
-  let offset = startY;
-  for (const height of rowHeights) { rowOffsets.push(offset); offset += height; }
-
-  const width = Math.max(780, padX * 2 + sequence.participants.length * colW);
-  const height = offset + 56;
-
-  const colIndex = new Map<string, number>();
-  sequence.participants.forEach((p, idx) => colIndex.set(p.id, idx));
-  const centerX = (id: string) => padX + (colIndex.get(id) ?? 0) * colW + colW / 2;
-
-  return (
-    <div className="h-full w-full overflow-auto bg-bed/40 p-5">
-      {sequence.truncated && <p role="status" className="m-0 mb-3 rounded-lg border border-line bg-field p-3 text-[12px] text-ink-2">A sequência foi limitada por profundidade, ciclo ou quantidade de etapas. Abra uma chamada específica para investigar o restante.</p>}
-      <svg
-        width={width}
-        height={height}
-        className="mx-auto block select-none"
-        role="group"
-        aria-label="Diagrama de sequencia estatico do fluxo"
-      >
-        <defs>
-          <marker
-            id="seq-arrow-call"
-            viewBox="0 0 10 10"
-            refX="9"
-            refY="5"
-            markerWidth="7"
-            markerHeight="7"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--c-sky)" />
-          </marker>
-          <marker
-            id="seq-arrow-ret"
-            viewBox="0 0 10 10"
-            refX="9"
-            refY="5"
-            markerWidth="7"
-            markerHeight="7"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--c-jade)" />
-          </marker>
-          <marker
-            id="seq-arrow-err"
-            viewBox="0 0 10 10"
-            refX="9"
-            refY="5"
-            markerWidth="7"
-            markerHeight="7"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--c-rose)" />
-          </marker>
-          <marker
-            id="seq-arrow-sql"
-            viewBox="0 0 10 10"
-            refX="9"
-            refY="5"
-            markerWidth="7"
-            markerHeight="7"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--c-teal)" />
-          </marker>
-        </defs>
-
-        {/* Lifelines & Participant Headers */}
-        {sequence.participants.map((p, idx) => {
-          const cx = padX + idx * colW + colW / 2;
-          const boxX = cx - (colW - 24) / 2;
-          const boxW = colW - 24;
-          const c = `var(--c-${p.accent})`;
-
-          const labelLines = splitSvgLines(p.label, 30);
-
-          return (
-            <g key={p.id}>
-              <line
-                x1={cx}
-                y1={headerY + headerH}
-                x2={cx}
-                y2={height - 24}
-                stroke="var(--line-strong)"
-                strokeWidth="1.4"
-                strokeDasharray="5 5"
-              />
-              <rect
-                x={boxX}
-                y={headerY}
-                width={boxW}
-                height={headerH}
-                rx={12}
-                fill="var(--island-solid)"
-                stroke={c}
-                strokeWidth="1.5"
-              />
-              <text
-                x={cx}
-                y={labelLines.length > 1 ? headerY + 21 : headerY + 28}
-                textAnchor="middle"
-                fontSize="11.5"
-                fontWeight="700"
-                fill="var(--ink)"
-                fontFamily="var(--font-sans)"
-              >
-                {labelLines.map((ln, li) => (
-                  <tspan key={li} x={cx} dy={li === 0 ? 0 : 14}>
-                    {ln}
-                  </tspan>
-                ))}
-              </text>
-              <text
-                x={cx}
-                y={headerY + 55}
-                textAnchor="middle"
-                fontSize="10"
-                fill="var(--ink-3)"
-                fontFamily="var(--font-mono)"
-              >
-                {p.sub}
-              </text>
-            </g>
-          );
-        })}
-
-        {/* Steps */}
-        {sequence.steps.map((step, i) => {
-          const y = rowOffsets[i];
-          const x1 = centerX(step.from);
-          const x2 = centerX(step.to);
-          const isSelf = x1 === x2;
-          const isActive = activeStepIndex === i;
-
-          const stroke =
-            step.kind === "error"
-              ? "var(--c-rose)"
-              : step.kind === "return"
-              ? "var(--c-jade)"
-              : step.kind === "sql"
-              ? "var(--c-teal)"
-              : "var(--c-sky)";
-
-          const marker =
-            step.kind === "error"
-              ? "url(#seq-arrow-err)"
-              : step.kind === "return"
-              ? "url(#seq-arrow-ret)"
-              : step.kind === "sql"
-              ? "url(#seq-arrow-sql)"
-              : "url(#seq-arrow-call)";
-
-          const midX = isSelf ? x1 + 54 : (x1 + x2) / 2;
-
-          return (
-            <g
-              key={step.n}
-              className="cursor-pointer"
-              role="button"
-              tabIndex={0}
-              aria-label={`Etapa ${step.n}: ${step.label}${step.detail ? `. ${step.detail}` : ""}${step.condition ? `. Condição: ${step.condition}` : ""}`}
-              onClick={() => onPickStep(i, step.symbolId, step.methodName)}
-              onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onPickStep(i, step.symbolId, step.methodName); } }}
-            >
-              {isActive && (
-                <rect
-                  x={16}
-                  y={y - 24}
-                  width={width - 32}
-                  height={46}
-                  rx={10}
-                  fill="var(--select)"
-                />
-              )}
-
-              {isSelf ? (
-                <path
-                  d={`M ${x1} ${y - 6} L ${x1 + 42} ${y - 6} L ${x1 + 42} ${y + 12} L ${x1 + 4} ${y + 12}`}
-                  fill="none"
-                  stroke={stroke}
-                  strokeWidth={isActive ? 2.4 : 1.7}
-                  markerEnd={marker}
-                />
-              ) : (
-                <line
-                  x1={x1}
-                  y1={y + 4}
-                  x2={x2}
-                  y2={y + 4}
-                  stroke={stroke}
-                  strokeWidth={isActive ? 2.4 : 1.75}
-                  strokeDasharray={
-                    step.kind === "return" || step.kind === "error" ? "6 4" : undefined
-                  }
-                  markerEnd={marker}
-                />
-              )}
-
-              <foreignObject x={Math.max(8, Math.min(width - 288, midX - 140))} y={y + 16} width={280} height={rowHeights[i] - 18}>
-                <div className="rounded-md border border-line bg-island-solid px-2 py-1 font-mono text-[10.5px] leading-snug text-ink">
-                  <div className="break-all font-semibold">#{step.n} {step.label}</div>
-                  {step.condition && <div className="break-all" style={{color: "var(--c-amber)"}}>se {step.condition}</div>}
-                  {step.detail && <div className="break-all text-ink-2">{step.detail}</div>}
-                </div>
-              </foreignObject>
-            </g>
-          );
-        })}
-      </svg>
-    </div>
-  );
-}
-
-/* ============================================================================
-   3. INTERACTIVE FLOWCHART CANVAS INNER (WITH ELK LAYOUT & CAMERA PLAYER)
-   ============================================================================ */
-
-interface WalkableStep {
-  nodeId: string;
-  symbolId: string;
-  methodName: string | null;
-  label: string;
-}
-
 const flowViewports = new Map<string, Viewport>();
+type FlowLayoutNode = Node & { w: number; h: number };
+type FlowLayout = { direction: FlowDirection; nodes: FlowLayoutNode[]; edges: Edge[] };
+type WalkableStep = { nodeId: string; symbolId: string; methodName: string | null; label: string };
+const FLOW_MIN_ZOOM = 0.2;
+const FLOW_ENUM_GAP = 64;
+
+function FlowEnumExpansion({ owner, cards, direction, neighbors }: { owner: FlowLayoutNode; cards: FlowEnumData[]; direction: FlowDirection; neighbors: FlowLayoutNode[] }) {
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const before = cards[0].side === "entrada";
+  const horizontal = direction === "RIGHT";
+  useLayoutEffect(() => {
+    if (!contentRef.current) return;
+    const content = contentRef.current;
+    const measure = () => {
+      const next = { width: content.offsetWidth, height: content.offsetHeight };
+      setSize(previous => previous?.width === next.width && previous?.height === next.height ? previous : next);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [horizontal]);
+
+  const placement = size && placeFlowEnum(
+    { ...owner.position, width: owner.w, height: owner.h },
+    neighbors.filter(node => node.id !== owner.id).map(node => ({ ...node.position, width: node.w, height: node.h })),
+    horizontal ? before ? "left" : "right" : before ? "top" : "bottom",
+    size.width,
+    size.height,
+    FLOW_ENUM_GAP
+  );
+  return (
+    <>
+      {placement && <svg aria-hidden="true" className="pointer-events-none absolute left-0 top-0 overflow-visible" width={1} height={1}>
+        <line x1={placement.from.x} y1={placement.from.y} x2={placement.to.x} y2={placement.to.y} stroke="var(--c-violet)" strokeWidth={1.85} strokeDasharray="6 4" />
+      </svg>}
+      <div ref={contentRef} role="group" aria-label={before ? "Enums da entrada" : "Enums do retorno"}
+        className={`nodrag nopan nowheel pointer-events-auto absolute flex w-max gap-5 ${horizontal ? "flex-col" : "flex-row"}`}
+        style={placement ? { left: placement.left, top: placement.top } : { visibility: "hidden" }}
+        onPointerDown={event => event.stopPropagation()}
+        onClick={event => event.stopPropagation()}>
+        {cards.map(card => <FlowEnumCard key={card.qualifiedName} data={card} />)}
+      </div>
+    </>
+  );
+}
 
 function FlowchartCanvasInner({
   viewKey,
@@ -1095,7 +850,8 @@ function FlowchartCanvasInner({
   direction,
   collapsedIds,
   onToggleCollapse,
-  activeStepIdx,
+  activeStepId,
+  cameraStepId,
   onChangeActiveStep,
   onWalkStepsReady,
 }: {
@@ -1107,47 +863,52 @@ function FlowchartCanvasInner({
   direction: FlowDirection;
   collapsedIds: Set<string>;
   onToggleCollapse: (treeNodeId: string) => void;
-  activeStepIdx: number | null;
-  onChangeActiveStep: (idx: number | null) => void;
+  activeStepId: string | null;
+  cameraStepId: string | null;
+  onChangeActiveStep: (id: string | null) => void;
   onWalkStepsReady: (steps: WalkableStep[]) => void;
 }) {
   const snapshot = useWorkspaceStore((s) => s.activeSnapshot);
   const theme = useWorkspaceStore((s) => s.theme);
-  const selectSymbol = useWorkspaceStore((s) => s.inspectSymbol);
-  const setRightPanelOpen = useWorkspaceStore((s) => s.setRightPanelOpen);
-  const setInspectorTab = useWorkspaceStore((s) => s.setInspectorTab);
+  const openCodeFor = useWorkspaceStore((s) => s.openSource);
+  const openContractTests = useWorkspaceStore((s) => s.openContractTests);
   const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
-  const { fitView, setCenter } = useReactFlow();
-
-  const initialViewport = useRef(flowViewports.get(viewKey));
-  const viewportInitialized = useRef(Boolean(initialViewport.current));
-  const restorePlayerViewport = useRef(Boolean(initialViewport.current));
-  const [layoutNodes, setLayoutNodes] = useState<Node[]>([]);
-  const [layoutEdges, setLayoutEdges] = useState<Edge[]>([]);
+  const { getInternalNode, getViewport, setViewport, setCenter } = useReactFlow();
+  const viewportReady = useStore(state => !!state.panZoom);
+  const width = useStore(state => state.width);
+  const height = useStore(state => state.height);
+  const lastCamera = useRef<{
+    direction: FlowDirection;
+    width: number;
+    height: number;
+    focusId: string | null;
+    focusPosition?: { x: number; y: number };
+  } | null>(null);
+  const [layout, setLayout] = useState<FlowLayout | null>(null);
+  const [layoutError, setLayoutError] = useState(false);
+  const [layoutAttempt, setLayoutAttempt] = useState(0);
+  const [openEnums, setOpenEnums] = useState<Set<string>>(() => new Set());
+  const toggleEnumOwner = useCallback((id: string) => {
+    setOpenEnums(current => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }, []);
+  const enumControls = useMemo(() => ({ open: openEnums, toggle: toggleEnumOwner }), [openEnums, toggleEnumOwner]);
 
   const idx = useMemo(() => (snapshot ? indexSymbols(snapshot) : null), [snapshot]);
-
-  const openCodeFor = useCallback(
-    (symbolId: string, methodName: string | null) => {
-      selectSymbol(symbolId, methodName);
-      setInspectorTab("source");
-      setRightPanelOpen(true);
-    },
-    [selectSymbol, setInspectorTab, setRightPanelOpen]
-  );
 
   // Build unpositioned nodes + edges + dimensions from FlowTreeNode
   const rawGraph = useMemo(() => {
     const nodes: (Node & { w: number; h: number })[] = [];
     const edges: Edge[] = [];
-    const enumNodes: (Node & { w: number; h: number })[] = [];
-    const enumEdges: Edge[] = [];
+    const enumsByOwner = new Map<string, FlowEnumData[]>();
     const walkSteps: WalkableStep[] = [];
 
     const sky = readThemeColor("sky", "#5aa7ff");
     const jade = readThemeColor("jade", "#43c59a");
     const amber = readThemeColor("amber", "#eab04a");
-    const violet = readThemeColor("violet", "#a78bfa");
     const orange = readThemeColor("orange", "#f2905a");
     const teal = readThemeColor("teal", "#42c3cf");
     const rose = readThemeColor("rose", "#f0768a");
@@ -1161,18 +922,16 @@ function FlowchartCanvasInner({
       target: string,
       color: string,
       label?: string,
-      dashed = false,
-      animated = false
+      dashed = false
     ): Edge => ({
       id,
       source,
       target,
       type: "smoothstep",
-      animated,
       label,
       style: {
         stroke: color,
-        strokeWidth: animated ? 2.4 : 1.85,
+        strokeWidth: 1.85,
         strokeDasharray: dashed ? "6 4" : undefined,
       },
       labelStyle: {
@@ -1233,18 +992,14 @@ function FlowchartCanvasInner({
         if (!entry.uses.includes(use)) entry.uses.push(use);
         byEnum.set(symbol.id, entry);
       }
-      for (const { symbol, uses, lookup } of byEnum.values()) {
-        const id = `enum::${ownerId}::${symbol.id}`;
-        const values = enumEntries(symbol, lookup);
-        enumNodes.push({
-          id, type: "flowEnum", position: { x: 0, y: 0 }, w: FLOW_ENUM_WIDTH, h: 0,
-          data: {
-            name: symbol.name, qualifiedName: [symbol.packageName, symbol.name].filter(Boolean).join("."),
-            side, uses, values, direction, onInspect: () => focusSymbolInTab(symbol.id, "class-diagram"),
-          },
-        });
-        enumEdges.push({ ...makeEdge(`e::${id}`, ownerId, id, violet, undefined, true), sourceHandle: "enum" });
-      }
+      if (byEnum.size) enumsByOwner.set(ownerId, [...byEnum.values()].map(({ symbol, uses, lookup }) => ({
+        name: symbol.name,
+        qualifiedName: [symbol.packageName, symbol.name].filter(Boolean).join("."),
+        side,
+        uses,
+        values: enumEntries(symbol, lookup),
+        onInspect: () => focusSymbolInTab(symbol.id, "class-diagram"),
+      })));
     };
 
     const entryNodeId = "flow-entry-port";
@@ -1266,15 +1021,9 @@ function FlowchartCanvasInner({
         otherParams,
         direction,
         active: false,
-        hasDtoSymbol: !!dtoSymbol && dtoSymbol.kind !== "Enum",
+        hasDtoSymbol: !!activeEntry && !!dtoSymbol && dtoSymbol.kind !== "Enum",
         onValidatePayload: () => {
-          if (dtoSymbol) {
-            selectSymbol(dtoSymbol.id);
-            setInspectorTab("payload-studio");
-            setRightPanelOpen(true);
-          } else {
-            focusSymbolInTab(rootTree.symbol.id, "entrypoints", rootMethod?.id ?? null);
-          }
+          if (activeEntry) openContractTests(activeEntry.symbol.id, activeEntry.method.id);
         },
       },
     });
@@ -1300,16 +1049,13 @@ function FlowchartCanvasInner({
       const sym = tNode.symbol;
       const m = tNode.method;
       const proj = projectsById.get(sym.projectId);
-      const stepIdx = walkSteps.length;
-
       walkSteps.push({
         nodeId: canvasId,
         symbolId: sym.id,
-        methodName: m?.name ?? null,
+        methodName: m?.id ?? null,
         label: `${sym.name}.${m?.name ?? ""}()`,
       });
 
-      const isActiveStep = activeStepIdx === stepIdx;
       if (tNode.condition) {
         const conditionId = `guard::${tNode.id}`;
         nodes.push({id: conditionId, type: "flowCondition", position: {x: 0, y: 0}, w: 286, h: 124 + Math.ceil(tNode.condition.length / 32) * 18, data: {condition: tNode.condition, ownerMethod: m?.name ?? sym.name, exceptionType: "", direction}});
@@ -1346,9 +1092,9 @@ function FlowchartCanvasInner({
             programLiteral: tNode.argHint,
             tech: "cics",
             direction,
-            active: isActiveStep,
+            active: false,
             confirmed: tNode.confirmed,
-            onOpenCode: () => openCodeFor(sym.id, m?.name ?? null),
+            onOpenCode: () => openCodeFor(sym.id, m?.id ?? null),
           },
         });
         edges.push(
@@ -1358,8 +1104,7 @@ function FlowchartCanvasInner({
             canvasId,
             orange,
             tNode.argHint ? `COMMAREA "${tNode.argHint}"` : edgeLabelFromParent,
-            !tNode.confirmed,
-            isActiveStep
+            !tNode.confirmed
           )
         );
       } else {
@@ -1390,9 +1135,9 @@ function FlowchartCanvasInner({
             childCount: tNode.children.length,
             collapsed: isCollapsed,
             direction,
-            active: isActiveStep,
+            active: false,
             onToggleCollapse: () => onToggleCollapse(tNode.id),
-            onOpenCode: () => openCodeFor(sym.id, m?.name ?? null),
+            onOpenCode: () => openCodeFor(sym.id, m?.id ?? null),
           },
         });
 
@@ -1410,8 +1155,7 @@ function FlowchartCanvasInner({
             canvasId,
             wireColor,
             edgeLabelFromParent,
-            !tNode.confirmed,
-            isActiveStep
+            !tNode.confirmed
           )
         );
       }
@@ -1555,7 +1299,7 @@ function FlowchartCanvasInner({
       ...respFields.flatMap(field => field.enumSymbol ? [{ symbol: field.enumSymbol, use: field.name, lookup: field.enumLookup }] : []),
     ]);
 
-    return { nodes, edges, enumNodes, enumEdges, walkSteps };
+    return { nodes, edges, enumsByOwner, walkSteps };
   }, [
     rootTree,
     activeEntry,
@@ -1564,13 +1308,10 @@ function FlowchartCanvasInner({
     dbTechHint,
     direction,
     collapsedIds,
-    activeStepIdx,
     theme,
     onToggleCollapse,
     openCodeFor,
-    selectSymbol,
-    setInspectorTab,
-    setRightPanelOpen,
+    openContractTests,
     focusSymbolInTab,
   ]);
 
@@ -1603,152 +1344,127 @@ function FlowchartCanvasInner({
         rawGraph.edges
       );
 
-      setLayoutNodes(
-        nodes.map((n) => ({
-          ...n,
-          position: posMap.get(n.id) ?? { x: 0, y: 0 },
-        }))
-      );
-      setLayoutEdges(routedEdges);
+      const positioned = nodes.map(node => {
+        const position = posMap.get(node.id);
+        if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) {
+          throw new Error("O posicionamento do nó é inválido.");
+        }
+        const size = getInternalNode(node.id)?.measured;
+        const known = measured.get(node.id);
+        return {
+          ...node,
+          position,
+          initialWidth: node.w,
+          initialHeight: node.h,
+          // React Flow invalidates measured geometry and handles when a replacement omits it.
+          measured: size?.width && size.height ? size : known && { width: known.w, height: known.h },
+        };
+      });
+      setLayout({ direction, nodes: positioned, edges: routedEdges });
+      setLayoutError(false);
     };
 
-    runLayout();
+    void runLayout().catch(() => { if (!cancelled) setLayoutError(true); });
     return () => {
       cancelled = true;
     };
-  }, [rawGraph, direction, measured]);
+  }, [rawGraph, direction, getInternalNode, measured, layoutAttempt]);
 
-  // Fit view when root flow changes
+  // Use committed positions and the visible canvas dimensions for camera changes.
   useEffect(() => {
-    if (layoutNodes.length === 0 || viewportInitialized.current) return;
-    if (activeStepIdx !== null) return;
-    const t = setTimeout(() => {
-      viewportInitialized.current = true;
-      fitView({ padding: 0.14, maxZoom: 1, duration: 280 });
-    }, 50);
-    return () => clearTimeout(t);
-  }, [layoutNodes, activeStepIdx, fitView]);
+    if (!viewportReady || width < 1 || height < 1 || !layout?.nodes.length) return;
+    const previous = lastCamera.current;
+    const saved = previous ? undefined : flowViewports.get(viewKey);
+    const viewport = saved ?? getViewport();
+    const resized = !!previous && (previous.width !== width || previous.height !== height);
+    const zoom = viewport.zoom;
+    const x = viewport.x + (previous ? (width - previous.width) / 2 : 0);
+    const y = viewport.y + (previous ? (height - previous.height) / 2 : 0);
+    const onScreen = (node: FlowLayoutNode) =>
+      (node.position.x + node.w) * zoom + x > 0 && node.position.x * zoom + x < width
+      && (node.position.y + node.h) * zoom + y > 0 && node.position.y * zoom + y < height;
+    const focusId = cameraStepId;
+    const target = layout.nodes.find(node => node.id === focusId);
+    const orientationChanged = !!previous && previous.direction !== layout.direction;
+    lastCamera.current = { direction: layout.direction, width, height, focusId, focusPosition: target?.position };
 
-  // Smoothly pan camera to active step during Step-by-Step player navigation
-  useEffect(() => {
-    if (activeStepIdx === null) {
-      restorePlayerViewport.current = false;
-      return;
+    if (target && (previous?.focusId !== focusId || previous?.focusPosition?.x !== target.position.x
+      || previous?.focusPosition?.y !== target.position.y || !onScreen(target))) {
+      const focusZoom = Math.min(0.96, (width - 24) / target.w, (height - 24) / target.h);
+      void setCenter(target.position.x + target.w / 2, target.position.y + target.h / 2, { zoom: Math.max(FLOW_MIN_ZOOM, focusZoom) });
+    } else if (orientationChanged || (!previous && !saved) || !layout.nodes.some(onScreen)) {
+      const left = Math.min(...layout.nodes.map(node => node.position.x));
+      const top = Math.min(...layout.nodes.map(node => node.position.y));
+      const right = Math.max(...layout.nodes.map(node => node.position.x + node.w));
+      const bottom = Math.max(...layout.nodes.map(node => node.position.y + node.h));
+      void setViewport(getViewportForBounds({ x: left, y: top, width: right - left, height: bottom - top }, width, height, FLOW_MIN_ZOOM, 1, 0.14));
+    } else if (saved || resized) {
+      void setViewport({ x, y, zoom });
     }
-    const step = rawGraph.walkSteps[activeStepIdx];
-    if (!step) return;
-    const targetNode = layoutNodes.find((n) => n.id === step.nodeId) as
-      | (Node & { w?: number; h?: number })
-      | undefined;
-    if (!targetNode) return;
-    if (restorePlayerViewport.current) {
-      restorePlayerViewport.current = false;
-      return;
-    }
-    const cx = targetNode.position.x + (targetNode.w ?? 340) / 2;
-    const cy = targetNode.position.y + (targetNode.h ?? 210) / 2;
-    setCenter(cx, cy, { zoom: 0.96, duration: 320 });
-  }, [activeStepIdx, layoutNodes, rawGraph.walkSteps, setCenter]);
+  }, [cameraStepId, getViewport, height, layout, setCenter, setViewport, viewKey, viewportReady, width]);
+
+  const layoutNodes = layout?.nodes;
+  const layoutEdges = layout?.edges;
 
   const dotColor = readCssVar("canvas-dot", "rgba(255,255,255,0.08)");
 
-  const [openEnumOwners, setOpenEnumOwners] = useState<Set<string>>(() => new Set());
-  const toggleEnumOwner = useCallback((id: string) => setOpenEnumOwners(prev => {
-    const next = new Set(prev);
-    if (!next.delete(id)) next.add(id);
-    return next;
-  }), []);
-  const ownerOf = (cardId: string) => cardId.split("::")[1];
-
-  const enumOwners = useMemo(() => [...new Set(rawGraph.enumNodes.map(card => ownerOf(card.id)))], [rawGraph.enumNodes]);
-  const measuredStackHeights = useStore((state) =>
-    enumOwners.map(id => Math.round(state.nodeLookup.get(`enumstack::${id}`)?.measured?.height ?? 0)).join("|"));
-
-  // Pilha de cards junto do nó dono, no lado oposto ao fluxo: atrás da entrada e depois do retorno.
-  const enumLane = useMemo(() => {
-    if (!layoutNodes.length) return { nodes: [] as Node[], edges: [] as Edge[] };
-    const GAP = 64;
-    const heights = measuredStackHeights.split("|");
-    const nodes: Node[] = [];
-    const edges: Edge[] = [];
-    enumOwners.forEach((ownerId, i) => {
-      if (!openEnumOwners.has(ownerId)) return;
-      const owner = layoutNodes.find(n => n.id === ownerId) as (Node & { w: number; h: number }) | undefined;
-      if (!owner) return;
-      const cards = rawGraph.enumNodes.filter(card => ownerOf(card.id) === ownerId).map(card => card.data as FlowEnumData);
-      const side = cards[0].side;
-      const behind = side === "entrada";
-      const { x, y } = owner.position;
-      const height = Number(heights[i]) || 300;
-      const id = `enumstack::${ownerId}`;
-      nodes.push({
-        id, type: "flowEnumStack", data: { cards, side, direction },
-        position: direction === "RIGHT"
-          ? { x: behind ? x - GAP - FLOW_ENUM_WIDTH : x + owner.w + GAP, y }
-          : { x, y: behind ? y - GAP - height : y + owner.h + GAP },
-      });
-      const template = rawGraph.enumEdges.find(edge => ownerOf(edge.target) === ownerId);
-      if (template) edges.push({ ...template, id: `e::${id}`, target: id });
-    });
-    return { nodes, edges };
-  }, [openEnumOwners, enumOwners, measuredStackHeights, rawGraph.enumNodes, rawGraph.enumEdges, layoutNodes, direction]);
-
   const displayNodes = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const card of rawGraph.enumNodes) counts.set(ownerOf(card.id), (counts.get(ownerOf(card.id)) ?? 0) + 1);
-    const withToggle = layoutNodes.map(n => counts.has(n.id)
-      ? { ...n, data: { ...n.data, enumCount: counts.get(n.id), enumOpen: openEnumOwners.has(n.id), onToggleEnums: () => toggleEnumOwner(n.id) } }
-      : n);
-    return enumLane.nodes.length ? [...withToggle, ...enumLane.nodes] : withToggle;
-  }, [layoutNodes, rawGraph.enumNodes, openEnumOwners, enumLane.nodes, toggleEnumOwner]);
+    return (layoutNodes ?? []).map(node => {
+      const active = activeStepId === node.id;
+      const enums = rawGraph.enumsByOwner.get(node.id);
+      if (enums) {
+        return { ...node, data: { ...node.data, active, enumCount: enums.length } };
+      }
+      return active ? { ...node, data: { ...node.data, active } } : node;
+    });
+  }, [activeStepId, layoutNodes, rawGraph.enumsByOwner]);
+
+  const displayEdges = useMemo(() => (layoutEdges ?? []).map(edge =>
+    edge.target === activeStepId ? { ...edge, style: { ...edge.style, strokeWidth: 2.8 } } : edge
+  ), [activeStepId, layoutEdges]);
 
   return (
+    <OpenFlowEnums.Provider value={enumControls}>
+    <div className="flex h-full min-w-0 overflow-hidden">
+    <div className="flow-diagram relative min-w-0 flex-1 overflow-hidden">
+    {!layout && !layoutError && <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center text-sm text-ink-2" role="status">Organizando o fluxograma…</div>}
+    {layoutError && <div className="absolute left-3 top-3 z-20 flex items-center gap-3 rounded-lg border border-line bg-island-solid p-3" role="alert">
+      <span className="text-sm text-ink">Não foi possível atualizar o desenho do fluxo.</span>
+      <button className="btn" type="button" onClick={() => setLayoutAttempt(attempt => attempt + 1)}>Tentar novamente</button>
+    </div>}
     <ReactFlow
       edgeTypes={ROUTED_EDGE_TYPES}
       nodes={displayNodes}
-      edges={enumLane.edges.length ? [...layoutEdges, ...enumLane.edges] : layoutEdges}
+      edges={displayEdges}
       nodeTypes={FLOW_NODE_TYPES}
+      nodesDraggable={false}
+      nodesConnectable={false}
+      elementsSelectable={false}
       onNodeClick={(_, node) => {
-        const stepIdx = rawGraph.walkSteps.findIndex((s) => s.nodeId === node.id);
-        if (stepIdx >= 0) {
-          onChangeActiveStep(stepIdx);
-          const st = rawGraph.walkSteps[stepIdx];
-          selectSymbol(st.symbolId, st.methodName);
-        }
+        if (rawGraph.walkSteps.some(step => step.nodeId === node.id)) onChangeActiveStep(node.id);
       }}
       onPaneClick={() => onChangeActiveStep(null)}
-      minZoom={0.2}
+      minZoom={FLOW_MIN_ZOOM}
       maxZoom={1.65}
-      defaultViewport={initialViewport.current}
-      onMoveEnd={(_, viewport) => flowViewports.set(viewKey, viewport)}
+      onMoveEnd={(event, viewport) => {
+        if (!event) return;
+        flowViewports.set(viewKey, viewport);
+        if (flowViewports.size > 50) flowViewports.delete(flowViewports.keys().next().value!);
+      }}
       proOptions={{ hideAttribution: true }}
     >
       <Background variant={BackgroundVariant.Dots} gap={22} size={1.35} color={dotColor} />
       <Controls showInteractive={false} position="bottom-right" />
-      <MiniMap
-        pannable
-        zoomable
-        position="bottom-left"
-        nodeColor={(n) => {
-          if (n.type === "flowEntry") return readThemeColor("jade", "#43c59a");
-          if (n.type === "flowExternal") return readThemeColor("orange", "#f2905a");
-          if (n.type === "flowCondition") return readThemeColor("amber", "#eab04a");
-          if (n.type === "flowDb") return readThemeColor("teal", "#42c3cf");
-          if (n.type === "flowOutcome") {
-            return (n.data as FlowOutcomeData).variant === "exception"
-              ? readThemeColor("rose", "#f0768a")
-              : readThemeColor("jade", "#43c59a");
-          }
-          return readThemeColor("violet", "#a18bff");
-        }}
-        maskColor="rgba(10, 13, 18, 0.55)"
-        style={{
-          background: "var(--island-solid)",
-          border: "1px solid var(--line-strong)",
-          borderRadius: 12,
-        }}
-      />
+      {layout && openEnums.size > 0 && <ViewportPortal>
+        {layout.nodes.map(owner => {
+          const values = openEnums.has(owner.id) ? rawGraph.enumsByOwner.get(owner.id) : undefined;
+          return values ? <FlowEnumExpansion key={owner.id} owner={owner} cards={values} direction={layout.direction} neighbors={layout.nodes} /> : null;
+        })}
+      </ViewportPortal>}
     </ReactFlow>
+    </div>
+    </div>
+    </OpenFlowEnums.Provider>
   );
 }
 
@@ -1757,10 +1473,9 @@ function FlowchartCanvasInner({
    ============================================================================ */
 
 interface SavedFlowView {
-  perspective: FlowPerspective;
   direction: FlowDirection;
   collapsedIds: string[];
-  activeStepIdx: number | null;
+  activeStepId: string | null;
 }
 const savedFlowViews = new Map<string, SavedFlowView>();
 
@@ -1776,16 +1491,17 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
   const snapshot = useWorkspaceStore((s) => s.activeSnapshot);
   const selectedSymbolId = useWorkspaceStore((s) => s.flowRootSymbolId ?? s.selectedSymbolId);
   const selectedMethodName = useWorkspaceStore((s) => s.flowRootMethodName);
+  const filterProjectId = useWorkspaceStore((s) => s.filterProjectId);
 
-  const inspectSymbol = useWorkspaceStore((s) => s.inspectSymbol);
-
+  const openSource = useWorkspaceStore((s) => s.openSource);
   const openSearch = useWorkspaceStore((s) => s.setCommandPaletteOpen);
+  const isSourceOpen = useWorkspaceStore((s) => !!s.sourceTarget);
 
   const saved = savedFlowViews.get(viewKey);
-  const [perspective, setPerspective] = useState<FlowPerspective>(saved?.perspective ?? "flowchart");
   const [direction, setDirection] = useState<FlowDirection>(saved?.direction ?? "RIGHT");
-  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set(saved?.collapsedIds));
-  const [activeStepIdx, setActiveStepIdx] = useState<number | null>(saved?.activeStepIdx ?? null);
+  const [collapsedOverride, setCollapsedIds] = useState<Set<string> | null>(() => saved ? new Set(saved.collapsedIds) : null);
+  const [activeStepId, setActiveStepId] = useState<string | null>(saved?.activeStepId ?? null);
+  const [cameraStepId, setCameraStepId] = useState<string | null>(null);
   const [walkSteps, setWalkSteps] = useState<WalkableStep[]>([]);
 
   const { idx, entryPoints, projectsById, dbTechHint } = useMemo(() => {
@@ -1812,14 +1528,10 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
   }, [snapshot]);
 
   const rootTree = useMemo(() => {
-    if (!snapshot || !idx) return null;
+    const selected = selectedSymbolId ? idx?.byId.get(selectedSymbolId) : null;
+    if (!snapshot || !idx || !selected || (filterProjectId !== null && selected.projectId !== filterProjectId)) return null;
     return buildFlowTree(snapshot, idx, selectedSymbolId, selectedMethodName);
-  }, [snapshot, idx, selectedSymbolId, selectedMethodName]);
-
-  const sequence = useMemo(() => {
-    if (!snapshot || !idx) return null;
-    return buildSequence(snapshot, idx, selectedSymbolId, selectedMethodName);
-  }, [snapshot, idx, selectedSymbolId, selectedMethodName]);
+  }, [snapshot, idx, selectedSymbolId, selectedMethodName, filterProjectId]);
 
   const activeEntry = useMemo(() => {
     if (!rootTree) return null;
@@ -1832,124 +1544,115 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
     );
   }, [entryPoints, rootTree]);
 
-  useEffect(() => {
-    if (!saved && rootTree) setCollapsedIds(new Set(rootTree.children.filter(n => n.children.length > 0).map(n => n.id)));
-  }, [viewKey]);
+  const initiallyCollapsed = useMemo(() => new Set(rootTree?.children.filter(node => node.children.length > 0).map(node => node.id)), [rootTree]);
+  const collapsedIds = collapsedOverride ?? initiallyCollapsed;
 
   useEffect(() => {
-    savedFlowViews.set(viewKey, { perspective, direction, collapsedIds: [...collapsedIds], activeStepIdx });
+    if (!rootTree) return;
+    savedFlowViews.set(viewKey, { direction, collapsedIds: [...collapsedIds], activeStepId });
     if (savedFlowViews.size > 50) savedFlowViews.delete(savedFlowViews.keys().next().value!);
-  }, [viewKey, perspective, direction, collapsedIds, activeStepIdx]);
+  }, [viewKey, rootTree, direction, collapsedIds, activeStepId]);
 
   const toggleCollapse = useCallback((treeNodeId: string) => {
     setCollapsedIds((prev) => {
-      const next = new Set(prev);
+      const next = new Set(prev ?? initiallyCollapsed);
       if (next.has(treeNodeId)) next.delete(treeNodeId);
       else next.add(treeNodeId);
       return next;
     });
-  }, []);
+  }, [initiallyCollapsed]);
 
   const collapseDeeperNodes = useCallback(() => {
-    if (!rootTree) return;
-    const ids = new Set<string>();
-    for (const child of rootTree.children) {
-      if (child.children.length > 0) ids.add(child.id);
-    }
-    setCollapsedIds(ids);
-  }, [rootTree]);
+    setCollapsedIds(initiallyCollapsed);
+  }, [initiallyCollapsed]);
 
-  const playbackSteps = perspective === "sequence" ? sequence?.steps ?? [] : walkSteps;
-  const stepTo = (nextIdx: number) => {
-    if (playbackSteps.length === 0) return;
-    const clamped = Math.max(0, Math.min(playbackSteps.length - 1, nextIdx));
-    setActiveStepIdx(clamped);
-    const st = playbackSteps[clamped];
-    if (st.symbolId) inspectSymbol(st.symbolId, st.methodName);
+  const visibleStepIdx = walkSteps.findIndex(step => step.nodeId === activeStepId);
+  const currentStep = walkSteps[visibleStepIdx];
+  const changeActiveStep = (nodeId: string | null, follow = false) => {
+    setActiveStepId(nodeId);
+    setCameraStepId(follow ? nodeId : null);
+    const step = walkSteps.find(item => item.nodeId === nodeId);
+    if (step && isSourceOpen) openSource(step.symbolId, step.methodName);
   };
 
-  if (!snapshot || !rootTree || !sequence) {
+  if (!snapshot || !rootTree?.method) {
     return (
       <div className="flex h-full flex-col items-center justify-center p-8 text-center">
         <GitFork size={30} strokeWidth={1.5} className="mb-3 text-ink-3" />
         <div className="text-[14px] font-semibold text-ink">
-          Nenhum fluxo carregado neste ambiente
+          Escolha onde o fluxo começa
         </div>
         <p className="m-0 mt-1 max-w-[380px] text-[12px] text-ink-2">
           Escolha uma entrada ou método no explorador para visualizar as chamadas identificadas no código.
         </p>
-        <button type="button" className="btn mt-3" onClick={() => openSearch(true, true)}><Search size={13} /> Buscar por endpoint ou cURL</button>
+        <button type="button" className="btn btn-primary mt-4" onClick={() => openSearch(true)}><Search size={14} /> Buscar ponto de partida</button>
       </div>
     );
   }
 
   const rootSymbol = rootTree.symbol;
+  const rootMethod = rootTree.method;
 
   return (
     <div className="flex h-full min-w-0 flex-col overflow-hidden [overflow-wrap:anywhere]">
-      {/* Top Canvas Command Bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-island-2/70 px-3.5 py-2 select-none">
+      <div className="view-header">
         <div className="flex min-w-0 items-center gap-2">
           <SymbolIcon kind={rootSymbol.kind} size={18} />
-          <span className="min-w-0 truncate text-[13px] font-semibold text-ink" title={rootSymbol.name}>
-            {rootSymbol.name}
-          </span>
-
-          {rootTree.method && <span className="min-w-0 truncate text-[12px] text-ink-2" title={rootTree.method.signature}>· {rootTree.method.name}()</span>}
+          <div className="min-w-0">
+            <h1 className="view-title" title={rootMethod.signature}>{activeEntry?.title ?? `${rootSymbol.name}.${rootMethod.name}()`}</h1>
+            {activeEntry && <p className="view-description">{rootSymbol.name}.{rootMethod.name}()</p>}
+          </div>
         </div>
 
-        {/* Center: Step-by-Step Camera Player */}
-        <div className="flex min-w-0 flex-wrap items-center gap-1 rounded-xl border border-line bg-field px-1.5 py-0.5">
+        <button type="button" className="btn" onClick={() => openSource(currentStep?.symbolId ?? rootSymbol.id, currentStep ? currentStep.methodName : rootMethod.id)}>
+          <Code2 size={15} /> {currentStep ? "Ver código da etapa" : activeEntry ? "Ver código da entrada" : "Ver código do método"}
+        </button>
+      </div>
+      <div className="view-tools">
+        <div role="group" aria-label="Navegar pelas etapas" className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             className="btn btn-ghost !h-6 !px-2 !text-[11px]"
-            disabled={playbackSteps.length === 0}
-            onClick={() =>
-              stepTo(activeStepIdx === null ? 0 : activeStepIdx - 1)
-            }
-            title="Passo anterior no canvas"
+            disabled={visibleStepIdx <= 0}
+            onClick={() => changeActiveStep(walkSteps[visibleStepIdx - 1]?.nodeId ?? null, true)}
+            title="Destacar a etapa anterior"
           >
             <ChevronLeft size={13} />
             Anterior
           </button>
-          <span className="px-2 font-mono text-[11px] text-ink-2">
-            {activeStepIdx !== null
-              ? `Passo ${activeStepIdx + 1} / ${playbackSteps.length}`
-              : `${playbackSteps.length} etapas`}
+          <span aria-live="polite" className="px-2 text-xs tabular-nums text-ink-2">
+            {currentStep
+              ? `Etapa ${visibleStepIdx + 1} de ${walkSteps.length} · ${currentStep.label}`
+              : walkSteps.length ? `${walkSteps.length} etapas no diagrama` : "Sem etapas"}
           </span>
           <button
             type="button"
             className="btn btn-ghost !h-6 !px-2 !text-[11px]"
-            disabled={playbackSteps.length === 0}
-            onClick={() =>
-              stepTo(activeStepIdx === null ? 0 : activeStepIdx + 1)
-            }
-            title="Proximo passo guiado pela camera"
+            disabled={visibleStepIdx >= walkSteps.length - 1}
+            onClick={() => changeActiveStep(walkSteps[visibleStepIdx + 1]?.nodeId ?? null, true)}
+            title="Destacar a próxima etapa no diagrama"
           >
-            Proximo
+            {currentStep ? "Próxima" : "Iniciar passo a passo"}
             <ChevronRight size={13} />
           </button>
-          {activeStepIdx !== null && (
+          {currentStep && (
             <button
               type="button"
               className="btn btn-ghost btn-icon !h-6 !w-6"
               title="Sair do foco passo a passo"
-              onClick={() => setActiveStepIdx(null)}
+              aria-label="Encerrar passo a passo"
+              onClick={() => changeActiveStep(null)}
             >
               <RotateCcw size={12} />
             </button>
           )}
         </div>
 
-        {/* Right: Perspective & Orientation Controls */}
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <button type="button" className="btn !h-7 !px-2 !text-[11px]" onClick={() => openSearch(true, true)}><Search size={13} /> Buscar por endpoint ou cURL</button>
-          {perspective === "flowchart" && (
-            <>
               <button
                 type="button"
                 className="btn !h-7 !px-2 !text-[11px]"
-                title="Alternar orientacao do fluxograma"
+                title="Alterar orientação do fluxograma"
                 onClick={() =>
                   setDirection((d) => (d === "RIGHT" ? "DOWN" : "RIGHT"))
                 }
@@ -1957,12 +1660,12 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
                 {direction === "RIGHT" ? (
                   <>
                     <ArrowLeftRight size={13} />
-                    Horizontal
+                    Dispor na vertical
                   </>
                 ) : (
                   <>
                     <ArrowDownUp size={13} />
-                    Vertical
+                    Dispor na horizontal
                   </>
                 )}
               </button>
@@ -1974,7 +1677,7 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
                   onClick={() => setCollapsedIds(new Set())}
                 >
                   <Maximize2 size={12} />
-                  Expandir tudo
+                  Expandir subchamadas
                 </button>
               ) : (
                 rootTree.children.some((c) => c.children.length > 0) && (
@@ -1987,33 +1690,7 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
                   </button>
                 )
               )}
-            </>
-          )}
 
-          <div className="flex min-w-0 flex-wrap rounded-lg border border-line bg-field p-0.5">
-            <button
-              type="button"
-              onClick={() => { setPerspective("flowchart"); setActiveStepIdx(null); }}
-              className="cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors"
-              style={{
-                background: perspective === "flowchart" ? "var(--select)" : "transparent",
-                color: perspective === "flowchart" ? "var(--ink)" : "var(--ink-2)",
-              }}
-            >
-              Fluxograma Espacial
-            </button>
-            <button
-              type="button"
-              onClick={() => { setPerspective("sequence"); setActiveStepIdx(null); }}
-              className="cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors"
-              style={{
-                background: perspective === "sequence" ? "var(--select)" : "transparent",
-                color: perspective === "sequence" ? "var(--ink)" : "var(--ink-2)",
-              }}
-            >
-              Sequencia UML
-            </button>
-          </div>
         </div>
       </div>
 
@@ -2023,40 +1700,27 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
           <p className="m-0">A sequência segue a ordem das chamadas no código. Condições, despacho por interface e retornos em tempo de execução podem alterar esse caminho.</p>
           {(() => { const items: FlowTreeNode[] = []; const visit = (n: FlowTreeNode) => {items.push(n); n.children.forEach(visit);}; visit(rootTree); return items.map(n => <div key={n.id}>
             {n.limited && <p className="m-0">{n.symbol.name}.{n.method?.name}: expansão interrompida por ciclo ou limite de profundidade ou quantidade de etapas.</p>}
-            {n.unresolvedCalls.map((call, i) => <button key={i} className="row block w-full break-all px-2 py-1 text-left font-mono" onClick={() => inspectSymbol(n.symbol.id, n.method?.id)}>{n.symbol.name} · L{call.line} · {call.qualifier ? call.qualifier + "." : ""}{call.methodName}() — destino não confirmado</button>)}
+            {n.unresolvedCalls.map((call, i) => <button key={i} type="button" className="row block w-full break-all px-2 py-1 text-left font-mono" onClick={() => openSource(n.symbol.id, n.method?.id, call.line)}>{n.symbol.name} · L{call.line} · {call.qualifier ? call.qualifier + "." : ""}{call.methodName}() — destino não confirmado</button>)}
           </div>); })()}
         </div>
       </details>
-      {/* Main Split: Collapsible Entrypoint Rail + Spatial Canvas */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="relative min-w-0 flex-1">
-          {perspective === "flowchart" ? (
-            <ReactFlowProvider>
-              <FlowchartCanvasInner
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <ReactFlowProvider>
+          <FlowchartCanvasInner
             viewKey={viewKey}
-                rootTree={rootTree}
-                activeEntry={activeEntry}
-                projectsById={projectsById}
-                dbTechHint={dbTechHint}
-                direction={direction}
-                collapsedIds={collapsedIds}
-                onToggleCollapse={toggleCollapse}
-                activeStepIdx={activeStepIdx}
-                onChangeActiveStep={setActiveStepIdx}
-                onWalkStepsReady={setWalkSteps}
-              />
-            </ReactFlowProvider>
-          ) : (
-            <VectorSequenceDiagram
-              sequence={sequence}
-              activeStepIndex={activeStepIdx}
-              onPickStep={(i, symId, mName) => {
-                setActiveStepIdx(i);
-                if (symId) inspectSymbol(symId, mName ?? null);
-              }}
-            />
-          )}
-        </div>
+            rootTree={rootTree}
+            activeEntry={activeEntry}
+            projectsById={projectsById}
+            dbTechHint={dbTechHint}
+            direction={direction}
+            collapsedIds={collapsedIds}
+            onToggleCollapse={toggleCollapse}
+            activeStepId={currentStep?.nodeId ?? null}
+            cameraStepId={currentStep?.nodeId === cameraStepId ? cameraStepId : null}
+            onChangeActiveStep={changeActiveStep}
+            onWalkStepsReady={setWalkSteps}
+          />
+        </ReactFlowProvider>
       </div>
     </div>
   );

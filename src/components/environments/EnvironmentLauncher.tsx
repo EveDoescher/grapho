@@ -234,22 +234,6 @@ export function EnvironmentLauncher() {
             </span>
           </div>
 
-          {/* Create Environment Action in Sidebar */}
-          <button
-            type="button"
-            disabled={isLoading}
-            onClick={() => setCreating(true)}
-            className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg border-0 bg-island-solid px-3 text-left text-[13px] font-medium text-ink transition-colors hover:bg-raised"
-            style={{ boxShadow: "0 1px 3px rgba(0, 0, 0, 0.12)" }}
-          >
-            <Plus
-              size={16}
-              strokeWidth={2}
-              className="shrink-0"
-              style={{ color: "var(--c-violet)" }}
-            />
-            <span className="truncate">Criar ambiente</span>
-          </button>
 
           {/* Generous spacing before Primary Navigation */}
           <nav aria-label="Navegação inicial" className="mt-7 space-y-1">
@@ -554,7 +538,7 @@ export function EnvironmentLauncher() {
               className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border-0 bg-island-2 px-3 text-[12px] font-medium text-ink transition-colors hover:bg-raised"
             >
               <Plus size={14.5} strokeWidth={1.9} style={{ color: "var(--c-violet)" }} />
-              <span>Novo ambiente</span>
+              <span>Criar ambiente</span>
             </button>
           </div>
         </header>
@@ -603,29 +587,6 @@ export function EnvironmentLauncher() {
                       </p>
                     </div>
 
-                    <div className="mt-6 flex flex-wrap items-center gap-2.5">
-                      <button
-                        type="button"
-                        disabled={isIndexing}
-                        onClick={() => void openFolderQuickly()}
-                        className="btn btn-primary !h-9 !rounded-lg !px-4"
-                      >
-                        <FolderOpen size={15.5} strokeWidth={1.85} />
-                        {isIndexing ? "Analisando pasta…" : "Abrir pasta local"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCreating(true)}
-                        className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border-0 bg-raised px-3.5 text-[12.5px] font-medium text-ink transition-colors hover:bg-raised-hover"
-                      >
-                        <Plus
-                          size={15.5}
-                          strokeWidth={1.9}
-                          style={{ color: "var(--c-violet)" }}
-                        />
-                        Criar ambiente
-                      </button>
-                    </div>
                   </div>
 
                   <div className="flex items-center justify-center p-5">
@@ -706,14 +667,6 @@ export function EnvironmentLauncher() {
                         </p>
                       </div>
                       <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          className="btn btn-primary !h-8 !rounded-lg"
-                          onClick={() => void openFolderQuickly()}
-                        >
-                          <FolderOpen size={14.5} />
-                          Abrir pasta
-                        </button>
                         <button
                           type="button"
                           onClick={() => setSection("environments")}
@@ -899,43 +852,7 @@ export function EnvironmentLauncher() {
             ) : (
               /* ===================== AMBIENTES (CREATE NEW FIRST!) ===================== */
               <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-                {/* #1 FIRST CARD: Criar novo ambiente */}
-                <button
-                  type="button"
-                  onClick={() => setCreating(true)}
-                  className="group flex min-h-[224px] cursor-pointer flex-col justify-between rounded-xl border-0 bg-island-2/60 p-5 text-left transition-colors hover:bg-raised"
-                >
-                  <div>
-                    <span
-                      className="inline-flex h-11 w-11 items-center justify-center rounded-xl transition-transform group-hover:scale-105"
-                      style={{
-                        color: "var(--c-violet)",
-                        background:
-                          "color-mix(in srgb, var(--c-violet) 16%, transparent)",
-                      }}
-                    >
-                      <Plus size={22} strokeWidth={1.9} />
-                    </span>
-                    <div className="mt-4 text-[15.5px] font-semibold text-ink">
-                      Criar novo ambiente
-                    </div>
-                    <p className="m-0 mt-1.5 text-[12.5px] leading-relaxed text-ink-2">
-                      Defina nome, cor e ícone para agrupar múltiplos projetos
-                      que se comunicam e cruzar suas dependências.
-                    </p>
-                  </div>
-
-                  <div
-                    className="mt-4 inline-flex items-center gap-1.5 text-[12.5px] font-medium"
-                    style={{ color: "var(--c-violet)" }}
-                  >
-                    <span>Configurar ambiente</span>
-                    <ArrowRight
-                      size={14}
-                      className="transition-transform group-hover:translate-x-0.5"
-                    />
-                  </div>
-                </button>
+                {filteredEnvironments.length === 0 && <p className="m-0 text-sm text-ink-2">{environments.length ? "Nenhum ambiente corresponde à busca." : "Crie um ambiente para reunir projetos relacionados."}</p>}
 
                 {/* Existing Environments */}
                 {filteredEnvironments.map((env) => {

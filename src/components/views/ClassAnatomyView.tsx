@@ -471,8 +471,7 @@ function ClassDiagramCanvasInner({
   const selectedMethodName = useWorkspaceStore((s) => s.selectedMethodName);
   const selectSymbol = useWorkspaceStore((s) => s.selectSymbol);
   const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
-  const setRightPanelOpen = useWorkspaceStore((s) => s.setRightPanelOpen);
-  const setInspectorTab = useWorkspaceStore((s) => s.setInspectorTab);
+  const openCode = useWorkspaceStore((s) => s.openSource);
   const { fitView } = useReactFlow();
 
   const initialViewport = useRef(classViewports.get(viewKey));
@@ -480,14 +479,6 @@ function ClassDiagramCanvasInner({
   const [layoutNodes, setLayoutNodes] = useState<Node[]>([]);
   const [layoutEdges, setLayoutEdges] = useState<Edge[]>([]);
 
-  const openCode = useCallback(
-    (symbolId: string, methodName: string | null) => {
-      selectSymbol(symbolId, methodName);
-      setInspectorTab("source");
-      setRightPanelOpen(true);
-    },
-    [selectSymbol, setInspectorTab, setRightPanelOpen]
-  );
 
   const rawDiagram = useMemo(() => {
     if (!snapshot) return { nodes: [] as (Node & { w: number; h: number })[], edges: [] as Edge[] };
@@ -840,7 +831,9 @@ export function ClassAnatomyView() {
 function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
   const snapshot = useWorkspaceStore((s) => s.activeSnapshot);
   const selectedSymbolId = useWorkspaceStore((s) => s.selectedSymbolId);
+  const filterProjectId = useWorkspaceStore((s) => s.filterProjectId);
   const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
+  const openSearch = useWorkspaceStore((s) => s.setCommandPaletteOpen);
 
   const saved = savedClassViews.get(viewKey);
   const [direction, setDirection] = useState<DiagramDirection>(saved?.direction ?? "RIGHT");
@@ -859,12 +852,9 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
     }
     const pMap = new Map<number, ProjectRecord>();
     for (const p of snapshot.projects) pMap.set(p.id, p);
-    const sym =
-      snapshot.symbols.find((s) => s.id === selectedSymbolId) ??
-      snapshot.symbols[0] ??
-      null;
+    const sym = snapshot.symbols.find(s => s.id === selectedSymbolId && (filterProjectId === null || s.projectId === filterProjectId)) ?? null;
     return { focalSymbol: sym, projectsById: pMap };
-  }, [snapshot, selectedSymbolId]);
+  }, [snapshot, selectedSymbolId, filterProjectId]);
 
   useEffect(() => {
     savedClassViews.set(viewKey, { direction, showFields, showMethods, showSignatures,
@@ -899,32 +889,37 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
       <div className="flex h-full flex-col items-center justify-center p-8 text-center">
         <Orbit size={30} strokeWidth={1.5} className="mb-3 text-ink-3" />
         <div className="text-[14px] font-semibold text-ink">
-          Nenhuma estrutura disponivel para o diagrama de classes
+          Escolha uma classe ou interface
         </div>
         <p className="m-0 mt-1 max-w-[380px] text-[12px] text-ink-2">
-          Selecione uma classe, interface ou servico na barra lateral para inspecionar seus compartimentos e relacoes estruturais.
+          Use o explorador para escolher o elemento que ficará no centro do diagrama.
         </p>
+        <button type="button" className="btn btn-primary mt-4" onClick={() => openSearch(true)}>Buscar classe ou interface</button>
       </div>
     );
   }
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      {/* Top IDE Class Diagram Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-island-2/70 px-4 py-2 select-none">
+      <div className="view-header">
         <div className="flex min-w-0 items-center gap-2">
           <SymbolIcon kind={focalSymbol.kind} size={19} />
-          <span className="max-w-[260px] truncate text-[12px] font-semibold text-ink">{focalSymbol.name}</span>
-
-          <button
+          <div className="min-w-0"><h1 className="view-title">{focalSymbol.name}</h1>
+            {focalSymbol.packageName && <p className="view-description break-all font-mono">{focalSymbol.packageName}</p>}
+          </div>
+        </div>
+        {focalSymbol.methods.length > 0 && <button
             type="button"
             className="btn !h-7 !px-2.5 !text-[11px]"
-            onClick={() => focusSymbolInTab(focalSymbol.id, "flow")}
+            onClick={() => focusSymbolInTab(focalSymbol.id, "flow", undefined, false)}
           >
             <GitFork size={12} style={{ color: "var(--c-jade)" }} />
-            Fluxo desta classe
-          </button>
+            Abrir fluxo inicial
+          </button>}
+      </div>
 
+      <div className="view-tools">
+        <div className="flex flex-wrap items-center gap-2">
           {expandedNodeIds.size > 0 && (
             <button
               type="button"
@@ -933,7 +928,7 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
               title="Voltar apenas para as relacoes diretas (1 grau)"
             >
               <RotateCcw size={12} />
-              Resetar foco ({expandedNodeIds.size})
+              Voltar às relações diretas
             </button>
           )}
         </div>
@@ -1026,20 +1021,22 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
             {direction === "RIGHT" ? (
               <>
                 <ArrowLeftRight size={13} />
-                Horizontal
+                Dispor na vertical
               </>
             ) : (
               <>
                 <ArrowDownUp size={13} />
-                Vertical
+                Dispor na horizontal
               </>
             )}
           </button>
         </div>
       </div>
 
-      <p className="m-0 shrink-0 border-b border-line px-4 py-2 text-[11px] text-ink-2">Herança e interfaces mostram declarações do código. Chamadas e dependências representam destinos possíveis da análise estática; não comprovam execução.</p>
-      {/* Interactive Spatial Class Diagram Canvas */}
+      <details className="shrink-0 border-b border-line px-4 py-2 text-xs text-ink-2">
+        <summary className="w-fit cursor-pointer">Como interpretar as relações</summary>
+        <p className="mb-0 mt-2 max-w-prose text-pretty">Herança e interfaces mostram declarações do código. Chamadas e dependências indicam destinos possíveis identificados pela análise estática.</p>
+      </details>
       <div className="relative min-h-0 flex-1">
         <ReactFlowProvider>
           <ClassDiagramCanvasInner

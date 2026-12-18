@@ -87,7 +87,6 @@ interface ContractEndpointNodeData extends Record<string, unknown> {
   language: string;
   languageVersion: string | null;
   exceptions: string[];
-  onOpenFlow: () => void;
   onOpenCode: () => void;
 }
 
@@ -190,17 +189,6 @@ const ContractEndpointNode = memo(function ContractEndpointNode({
           >
             <Code2 size={12} style={{ color: c }} />
             Codigo
-          </button>
-          <button
-            type="button"
-            className="btn nodrag nopan !h-6 !px-2.5 !text-[11px]"
-            onClick={(e) => {
-              e.stopPropagation();
-              data.onOpenFlow();
-            }}
-          >
-            <GitFork size={12} style={{ color: "var(--c-jade)" }} />
-            Explorar Fluxo
           </button>
         </div>
       </div>
@@ -411,9 +399,7 @@ function ContractCanvasInner({
 }) {
   const theme = useWorkspaceStore((s) => s.theme);
   const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
-  const selectSymbol = useWorkspaceStore((s) => s.selectSymbol);
-  const setRightPanelOpen = useWorkspaceStore((s) => s.setRightPanelOpen);
-  const setInspectorTab = useWorkspaceStore((s) => s.setInspectorTab);
+  const openSource = useWorkspaceStore((s) => s.openSource);
   const { fitView } = useReactFlow();
 
   const [nodes, setNodes] = useState<Node[]>([]);
@@ -490,13 +476,7 @@ function ContractCanvasInner({
         language: proj?.primaryLanguage ?? "java",
         languageVersion: proj?.languageVersion ?? null,
         exceptions: uniqueThrows,
-        onOpenFlow: () =>
-          focusSymbolInTab(entry.symbol.id, "flow", entry.method.id),
-        onOpenCode: () => {
-          selectSymbol(entry.symbol.id, entry.method.id);
-          setInspectorTab("source");
-          setRightPanelOpen(true);
-        },
+        onOpenCode: () => openSource(entry.symbol.id, entry.method.id),
       },
     });
 
@@ -603,9 +583,7 @@ function ContractCanvasInner({
     projectsById,
     theme,
     focusSymbolInTab,
-    selectSymbol,
-    setInspectorTab,
-    setRightPanelOpen,
+    openSource,
     onSwitchToMass,
   ]);
 
@@ -700,9 +678,10 @@ const CONTRACT_MODES = [
   { id: "map", label: "Mapa do contrato", icon: Network },
 ] as const;
 
-function ActiveContract({ entry, idx, projectsById }: { entry: EntryPoint; idx: SymbolIndex; projectsById: Map<number, ProjectRecord> }) {
-  const [mode, setMode] = useState<(typeof CONTRACT_MODES)[number]["id"]>("spec");
-  const [testsOpened, setTestsOpened] = useState(false);
+function ActiveContract({ entry, idx, projectsById, startInTests }: { entry: EntryPoint; idx: SymbolIndex; projectsById: Map<number, ProjectRecord>; startInTests: boolean }) {
+  const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
+  const [mode, setMode] = useState<(typeof CONTRACT_MODES)[number]["id"]>(startInTests ? "test" : "spec");
+  const [testsOpened, setTestsOpened] = useState(startInTests);
   const [testSide, setTestSide] = useState<ContractSide>(() => contractTestModel(entry, "request") ? "request" : "response");
   const testTargets = (["request", "response"] as const).flatMap(side => {
     const symbol = contractTestModel(entry, side);
@@ -718,7 +697,7 @@ function ActiveContract({ entry, idx, projectsById }: { entry: EntryPoint; idx: 
   };
 
   return <>
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line px-4 py-2.5">
+    <div className="view-tools">
       <div role="group" aria-label="Visões do contrato" className="flex flex-wrap gap-1 rounded-lg border border-line bg-field p-0.5">
         {CONTRACT_MODES.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={mode === id}
           onClick={() => id === "test" ? openTests(testSide) : setMode(id)}
@@ -726,7 +705,10 @@ function ActiveContract({ entry, idx, projectsById }: { entry: EntryPoint; idx: 
           <Icon size={13} />{label}
         </button>)}
       </div>
-      {mode !== "spec" && <span className="min-w-0 font-mono text-[11px] text-ink-2">{entry.title}</span>}
+      {mode !== "spec" && <span className="min-w-0 font-mono text-xs text-ink-2">{entry.title}</span>}
+      <button type="button" className="btn" onClick={() => focusSymbolInTab(entry.symbol.id, "flow", entry.method.id, false)}>
+        <GitFork size={14} /> Acompanhar fluxo
+      </button>
     </div>
     {mode === "spec" && <ContractSpecification entry={entry} idx={idx} onTest={openTests} />}
     {mode === "map" && <div className="min-h-0 flex-1">
@@ -764,6 +746,7 @@ export function EntrypointsCatalogView() {
   const selectedMethodName = useWorkspaceStore((s) => s.selectedMethodName);
   const lastEntry = useWorkspaceStore((s) => s.lastEntry);
   const openSearch = useWorkspaceStore((s) => s.setCommandPaletteOpen);
+  const contractTestMethodId = useWorkspaceStore((s) => s.contractTestMethodId);
 
   const { entries, idx, projectsById } = useMemo(() => {
     if (!snapshot) {
@@ -791,18 +774,14 @@ export function EntrypointsCatalogView() {
   if (!snapshot || !idx) return null;
 
   return <div className="flex h-full min-w-0 flex-col overflow-hidden [overflow-wrap:anywhere]">
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line bg-island-2/70 px-4 py-3">
-      <h2 className="m-0 text-[14px] font-semibold text-ink">Contratos <span className="ml-1 font-mono text-[11px] font-medium text-ink-3">{filtered.length}</span></h2>
-      <button type="button" className="btn" onClick={() => openSearch(true, true)}><Search size={13} /> Buscar operação</button>
-    </div>
-    {activeEntry ? <ActiveContract key={`${snapshot.environment.id}:${activeEntry.key}`} entry={activeEntry} idx={idx} projectsById={projectsById} />
+    {activeEntry ? <ActiveContract key={`${snapshot.environment.id}:${activeEntry.key}`} entry={activeEntry} idx={idx} projectsById={projectsById} startInTests={contractTestMethodId === activeEntry.method.id} />
       : <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto p-6 text-center">
         <Waypoints size={28} className="mb-3 shrink-0 text-ink-3" />
         <h3 className="m-0 text-[14px] font-semibold text-ink">{filtered.length ? "Selecione uma operação" : "Nenhum contrato encontrado"}</h3>
         <p className="m-0 mt-2 max-w-[360px] text-[12px] text-ink-2">{filtered.length
           ? "Escolha uma rota HTTP ou operação SOAP para consultar seus parâmetros, retorno e dados de teste."
           : "Adicione um projeto com rotas HTTP ou operações SOAP, ou ajuste o filtro de projeto."}</p>
-        {filtered.length > 0 && <button type="button" className="btn mt-4" onClick={() => openSearch(true, true)}>Buscar operação</button>}
+        {filtered.length > 0 && <button type="button" className="btn btn-primary mt-4" onClick={() => openSearch(true, true)}><Search size={14} /> Buscar operação</button>}
       </div>}
   </div>;
 }

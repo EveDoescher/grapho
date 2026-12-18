@@ -20,7 +20,6 @@ import {
   ChevronRight,
   Cpu,
   Database,
-  FolderPlus,
   GitFork,
   Layers,
   Maximize2,
@@ -470,7 +469,6 @@ function InnerArchitectureCanvas() {
   const setFilterProjectId = useWorkspaceStore((s) => s.setFilterProjectId);
   const setActiveTab = useWorkspaceStore((s) => s.setActiveTab);
   const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
-  const promptAndAddProject = useWorkspaceStore((s) => s.promptAndAddProject);
 
   const { fitView } = useReactFlow();
   const [expandedProjects, setExpandedProjects] = useState<Set<number>>(new Set());
@@ -912,35 +910,33 @@ function InnerArchitectureCanvas() {
         <button
           type="button"
           className="btn btn-primary mt-4"
-          onClick={promptAndAddProject}
+          onClick={() => setActiveTab("projects")}
         >
-          <FolderPlus size={15} strokeWidth={1.8} />
-          Adicionar projeto
+          Ir para projetos
         </button>
       </div>
     );
   }
 
-  const allExpanded =
-    expandedProjects.size >= snapshot.projects.length &&
-    snapshot.projects.length > 0;
+  const visibleProjects = snapshot.projects.filter(project => filterProjectId === null || project.id === filterProjectId);
+  const allExpanded = visibleProjects.every(project => expandedProjects.has(project.id));
 
   return (
-    <div className="relative h-full w-full">
-      {/* Floating Canvas Toolbar */}
-      <div className="island absolute left-3 top-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-2 px-3 py-1.5">
-        <span className="text-[12px] font-semibold text-ink">
-          Canvas de Arquitetura
-        </span>
-        <div className="h-4 w-px bg-line" />
+    <div className="flex h-full min-w-0 flex-col overflow-hidden">
+      <div className="view-header">
+        <div>
+          <h1 className="view-title">Mapa de arquitetura</h1>
+          <p className="view-description">Projetos, entradas e integrações identificados no código.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           className="btn !h-6 !px-2 !text-[11px]"
           onClick={() => {
             if (allExpanded) {
-              setExpandedProjects(new Set());
+              setExpandedProjects(previous => new Set([...previous].filter(id => !visibleProjects.some(project => project.id === id))));
             } else {
-              setExpandedProjects(new Set(snapshot.projects.map((p) => p.id)));
+              setExpandedProjects(previous => new Set([...previous, ...visibleProjects.map(project => project.id)]));
             }
           }}
         >
@@ -955,21 +951,14 @@ function InnerArchitectureCanvas() {
             onClick={() => setFocusedNodeId(null)}
           >
             <RotateCcw size={11} />
-            Limpar foco
+            Mostrar todas as conexões do mapa
           </button>
         )}
 
-        {filterProjectId !== null && (
-          <button
-            type="button"
-            className="btn !h-6 !px-2 !text-[11px]"
-            onClick={() => setFilterProjectId(null)}
-          >
-            Todos os projetos ({snapshot.projects.length})
-          </button>
-        )}
+        </div>
       </div>
 
+      <div className="min-h-0 flex-1">
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -1009,6 +998,7 @@ function InnerArchitectureCanvas() {
         />
         <Controls showInteractive={false} />
       </ReactFlow>
+      </div>
     </div>
   );
 }

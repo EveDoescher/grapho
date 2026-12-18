@@ -198,15 +198,13 @@ function highlightJavaLine(line: string, state: { blockComment: boolean; textBlo
 
 export function CodeViewer({
   snippet,
-  highlightStart,
-  highlightEnd,
+  focusLine,
   parameterNames = [],
   search,
   onSearchChange,
 }: {
   snippet: string;
-  highlightStart?: number;
-  highlightEnd?: number;
+  focusLine?: number;
   parameterNames?: string[];
   search: string;
   onSearchChange: (value: string) => void;
@@ -215,6 +213,7 @@ export function CodeViewer({
   const codeWrap = useWorkspaceStore(s => s.codeWrap);
   const highlightedLine = useRef<HTMLDivElement>(null);
   const searchLine = useRef<HTMLDivElement>(null);
+  const codeScroll = useRef<HTMLDivElement>(null);
   const [matchIndex, setMatchIndex] = useState(0);
   const parameterKey = parameterNames.join("\u0000");
   const rows = useMemo(() => {
@@ -244,50 +243,51 @@ export function CodeViewer({
   useEffect(() => { setMatchIndex(0); }, [search, snippet]);
 
   useEffect(() => {
-    highlightedLine.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [snippet, highlightStart]);
-  useEffect(() => { if (search && matches.length) searchLine.current?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [currentMatch, search, matches.length]);
+    const container = codeScroll.current;
+    const target = search && matches.length ? searchLine.current : highlightedLine.current;
+    if (!container || !target) return;
+    const offset = target.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    container.scrollTop += offset - container.clientHeight / 4;
+  }, [snippet, focusLine, currentMatch, search, matches.length]);
 
   return (
-    <div>
-    <div className="mb-2 flex items-center gap-1.5">
-      <div className="relative min-w-0 flex-1"><Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-ink-3" />
-        <input type="search" className="input !h-7 !pl-7" aria-label="Buscar no arquivo" placeholder="Buscar no arquivo" value={search}
+    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-island-2/40 px-5 py-2">
+      <div className="relative min-w-36 max-w-sm flex-1"><Search size={14} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-ink-2" />
+        <input type="search" className="input !pl-7" aria-label="Buscar no trecho exibido" placeholder="Buscar no trecho exibido" value={search}
           onChange={e => onSearchChange(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && matches.length) { e.preventDefault(); setMatchIndex(i => i + (e.shiftKey ? -1 : 1)); } }} /></div>
-      <span aria-live="polite" className="whitespace-nowrap text-[10.5px] text-ink-2">{search ? (matches.length ? `${currentMatch + 1} / ${matches.length} linhas` : "Nenhuma linha") : ""}</span>
-      <button type="button" className="btn btn-ghost btn-icon !h-7 !w-7" aria-label="Resultado anterior" disabled={!matches.length} onClick={() => setMatchIndex(i => i - 1)}><ChevronUp size={14} /></button>
-      <button type="button" className="btn btn-ghost btn-icon !h-7 !w-7" aria-label="Próximo resultado" disabled={!matches.length} onClick={() => setMatchIndex(i => i + 1)}><ChevronDown size={14} /></button>
+      {search && <div className="flex items-center gap-1">
+        <span aria-live="polite" className="whitespace-nowrap text-xs tabular-nums text-ink-2">{matches.length ? `${currentMatch + 1} de ${matches.length}` : "Nenhum resultado"}</span>
+        <button type="button" className="btn btn-ghost btn-icon" aria-label="Resultado anterior" disabled={!matches.length} onClick={() => setMatchIndex(i => i - 1)}><ChevronUp size={14} /></button>
+        <button type="button" className="btn btn-ghost btn-icon" aria-label="Próximo resultado" disabled={!matches.length} onClick={() => setMatchIndex(i => i + 1)}><ChevronDown size={14} /></button>
+      </div>}
+      {focusLine !== undefined && <span className="ml-auto text-xs tabular-nums text-ink-2">Linha {focusLine}</span>}
     </div>
     <div
-      className="overflow-x-auto rounded-lg font-mono text-[11.5px] leading-[1.6]"
-      style={{ background: "var(--field)", border: "1px solid var(--line)", fontSize: codeFontSize }}
+      ref={codeScroll}
+      tabIndex={0}
+      aria-label="Conteúdo do código-fonte"
+      className="min-h-0 flex-1 overflow-auto bg-field font-mono leading-[1.65] [tab-size:4]"
+      style={{ fontSize: codeFontSize }}
     >
       <div className={codeWrap ? "py-2" : "min-w-max py-2"}>
         {rows.map((row) => {
-          const isHighlighted =
-            highlightStart !== undefined &&
-            highlightEnd !== undefined &&
-            row.lineNum >= highlightStart &&
-            row.lineNum <= highlightEnd;
+          const isHighlighted = row.lineNum === focusLine;
           return (
             <div
               key={row.lineNum}
-              ref={node => { if (row.lineNum === highlightStart) highlightedLine.current = node; if (matches[currentMatch] === row.lineNum) searchLine.current = node; }}
-              className="flex px-3"
+              ref={node => { if (isHighlighted) highlightedLine.current = node; if (matches[currentMatch] === row.lineNum) searchLine.current = node; }}
+              className="flex"
               style={{
-                background: search && matches[currentMatch] === row.lineNum ? "color-mix(in srgb, var(--c-amber) 24%, transparent)" : isHighlighted ? "var(--select)" : "transparent",
+                background: search && matches[currentMatch] === row.lineNum ? "color-mix(in srgb, var(--c-amber) 20%, transparent)" : isHighlighted ? "var(--island-2)" : "transparent",
               }}
             >
               <span
-                className="mr-3 w-9 shrink-0 select-none text-right tabular-nums text-ink-3"
-                style={{
-                  borderRight: "1px solid var(--line)",
-                  paddingRight: 8,
-                }}
+                className={isHighlighted ? "sticky left-0 z-10 w-16 shrink-0 select-none border-r border-accent bg-island-2 pr-3 text-right tabular-nums text-ink" : "sticky left-0 z-10 w-16 shrink-0 select-none border-r border-line bg-field pr-3 text-right tabular-nums text-ink-2"}
               >
                 {row.lineNum}
               </span>
-              <span className={codeWrap ? "min-w-0 whitespace-pre-wrap break-all" : "whitespace-pre"}>{row.code}</span>
+              <span className={codeWrap ? "min-w-0 whitespace-pre-wrap px-4 [overflow-wrap:anywhere]" : "whitespace-pre px-4"}>{row.code}</span>
             </div>
           );
         })}

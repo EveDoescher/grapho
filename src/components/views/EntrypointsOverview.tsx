@@ -11,14 +11,13 @@ const PAGE_SIZE = 40;
 export function EntrypointsOverview() {
   const snapshot = useWorkspaceStore(s => s.activeSnapshot);
   const projectId = useWorkspaceStore(s => s.filterProjectId);
-  const setProjectId = useWorkspaceStore(s => s.setFilterProjectId);
   const projectionLoading = useWorkspaceStore(s => s.projectionLoading);
   const projectionError = useWorkspaceStore(s => s.projectionError);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [items, setItems] = useState<StructuralSearchItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const generation = useRef(0);
   const search = parseEndpointSearch(query);
@@ -48,12 +47,6 @@ export function EntrypointsOverview() {
     <div className="shrink-0 border-b border-line px-5 py-4">
       <h2 className="m-0 text-[15px] font-semibold text-ink">Contratos</h2>
       <p className="mb-3 mt-1 text-[12px] text-ink-2">Abra uma operação para consultar a requisição, o retorno declarado e os modelos de teste. Pesquise por rota, controller ou cURL.</p>
-      <label className="mb-2 flex items-center gap-2 text-[12px] text-ink-2"><span className="shrink-0">Projeto</span>
-        <select className="input min-w-0 flex-1 !h-8" value={projectId ?? ""} onChange={event => setProjectId(event.target.value ? Number(event.target.value) : null)}>
-          <option value="">Todos os projetos</option>
-          {snapshot.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-        </select>
-      </label>
       <label className="flex items-center gap-2 rounded-md border border-line bg-field px-3 py-2">
         <Search size={15} className="shrink-0 text-ink-3" />
         <textarea rows={2} value={query} onChange={event => setQuery(event.target.value)} placeholder="Método e rota, operação SOAP ou comando cURL" aria-label="Buscar contratos" className="min-w-0 flex-1 resize-none bg-transparent text-[13px] text-ink focus:outline-none" />

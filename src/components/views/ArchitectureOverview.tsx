@@ -36,11 +36,6 @@ export function ArchitectureOverview() {
         <button type="button" className="btn" disabled={projectionLoading} onClick={() => void loadProjection()}>{projectionLoading ? "Carregando visão completa…" : "Abrir mapa completo"}</button>
       </div>
       {projectionError && <p role="alert" className="text-[12px] text-ink">Não foi possível carregar o mapa completo: {projectionError}</p>}
-      <label className="flex items-center gap-2 text-[12px] text-ink-2"><span className="shrink-0">Projeto</span>
-        <select className="input min-w-0 flex-1 !h-8" value={projectId ?? ""} onChange={event => setProjectId(event.target.value ? Number(event.target.value) : null)}>
-          <option value="">Todos os projetos</option>{projects.map(project => <option value={project.id} key={project.id}>{project.name}</option>)}
-        </select>
-      </label>
       <div className="grid gap-2 md:grid-cols-2">{visible.map(project => <div key={project.id} className="rounded-xl border border-line bg-island-2 p-4">
         <div className="flex items-center gap-3"><LanguageIcon language={project.primaryLanguage} version={project.languageVersion} size={34} />
           <div className="min-w-0"><strong className="block break-words text-[13px] text-ink">{project.name}</strong><span className="break-all text-[11px] text-ink-2">{[project.groupId, project.artifactId, project.artifactVersion].filter(Boolean).join(":") || project.rootPath}</span></div></div>

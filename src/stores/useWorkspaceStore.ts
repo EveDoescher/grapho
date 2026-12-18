@@ -3,7 +3,6 @@ import { findMethodByReference } from "../lib/flowModel";
 import type {
   EnvironmentRecord,
   EnvironmentSnapshot,
-  InspectorTab,
   ProjectFreshness,
   ProjectRecord,
   ThemeMode,
@@ -44,8 +43,10 @@ export interface NavEntry {
   filterProjectId: number | null;
   flowRootSymbolId?: string | null;
   flowRootMethodName?: string | null;
-  inspectorTab?: InspectorTab;
+  sourceTarget?: SourceTarget | null;
 }
+
+type SourceTarget = { symbolId: string; methodName: string | null; line?: number };
 
 export interface RecentProject {
   projectId: number;
@@ -193,8 +194,8 @@ interface WorkspaceState {
   activeTab: WorkspaceTab;
   railSection: ToolRailSection;
   leftPanelOpen: boolean;
-  rightPanelOpen: boolean;
-  inspectorTab: InspectorTab;
+  sourceTarget: SourceTarget | null;
+  contractTestMethodId: string | null;
 
   commandPaletteOpen: boolean;
   commandPaletteEndpoints: boolean;
@@ -209,7 +210,9 @@ interface WorkspaceState {
   flowRootSymbolId: string | null;
   flowRootMethodName: string | null;
   lastEntry: { environmentId: number; symbolId: string; methodName: string } | null;
-  inspectSymbol: (symbolId: string, methodName?: string | null) => void;
+  openSource: (symbolId: string, methodName?: string | null, line?: number) => void;
+  closeSource: () => void;
+  openContractTests: (symbolId: string, methodId: string) => void;
   history: NavEntry[];
   historyIndex: number;
   canGoBack: () => boolean;
@@ -240,8 +243,6 @@ interface WorkspaceState {
   setActiveTab: (tab: WorkspaceTab) => void;
   toggleRailSection: (section: ToolRailSection) => void;
   setLeftPanelOpen: (open: boolean) => void;
-  setRightPanelOpen: (open: boolean) => void;
-  setInspectorTab: (tab: InspectorTab) => void;
   setSearchQuery: (q: string) => void;
   setFilterProjectId: (projectId: number | null) => void;
   selectSymbol: (symbolId: string | null, methodName?: string | null) => void;
@@ -249,7 +250,7 @@ interface WorkspaceState {
     symbolId: string,
     tab: WorkspaceTab,
     methodName?: string | null,
-    openInspector?: boolean
+    openSource?: boolean
   ) => void;
   clearError: () => void;
 }
@@ -260,7 +261,7 @@ function appendHistory(state: WorkspaceState, next: NavEntry): NavEntry[] {
     tab: state.activeTab, symbolId: state.selectedSymbolId,
     methodName: state.selectedMethodName, filterProjectId: state.filterProjectId,
     flowRootSymbolId: state.flowRootSymbolId, flowRootMethodName: state.flowRootMethodName,
-    inspectorTab: state.inspectorTab,
+    sourceTarget: state.sourceTarget,
   };
   if (entries.length) entries[entries.length - 1] = current;
   else entries.push(current);
@@ -432,6 +433,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         environmentLinksCount: { ...get().environmentLinksCount, [created.id]: snapshot.projectLinks.length },
         activeSnapshot: snapshot,
         activeTab: snapshot.partial ? "projects" : "systems",
+        sourceTarget: null,
+        contractTestMethodId: null,
         selectedSymbolId: initial.symbolId,
         selectedMethodName: initial.methodName,
         flowRootSymbolId: initial.symbolId,
@@ -494,6 +497,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         environmentLinksCount: { ...get().environmentLinksCount, [envId]: snapshot.projectLinks.length },
         activeSnapshot: snapshot,
         activeTab: snapshot.partial ? "projects" : "systems",
+        sourceTarget: null,
+        contractTestMethodId: null,
         selectedSymbolId: initial.symbolId,
         selectedMethodName: initial.methodName,
         flowRootSymbolId: initial.symbolId,
@@ -567,8 +572,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activeTab: "systems",
   railSection: "projects",
   leftPanelOpen: true,
-  rightPanelOpen: false,
-  inspectorTab: "contract",
+  sourceTarget: null,
+  contractTestMethodId: null,
 
   commandPaletteOpen: false,
   commandPaletteEndpoints: false,
@@ -583,7 +588,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   flowRootSymbolId: null,
   flowRootMethodName: null,
   lastEntry: null,
-  inspectSymbol: (selectedSymbolId, selectedMethodName = null) => set({ selectedSymbolId, selectedMethodName, rightPanelOpen: true }),
+  openSource: (symbolId, methodName = null, line) => {
+    set({ sourceTarget: { symbolId, methodName, line } });
+    if (get().activeSnapshot?.partial) void get().loadProjection();
+  },
+  closeSource: () => set({ sourceTarget: null }),
+  openContractTests: (symbolId, methodId) => {
+    get().focusSymbolInTab(symbolId, "entrypoints", methodId);
+    set({ contractTestMethodId: methodId });
+  },
   history: [],
   historyIndex: -1,
   canGoBack: () => get().historyIndex > 0,
@@ -594,7 +607,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (historyIndex <= 0) return;
     const target = history[historyIndex - 1];
     const updatedHistory = [...history];
-    updatedHistory[historyIndex] = { tab: state.activeTab, symbolId: state.selectedSymbolId, methodName: state.selectedMethodName, filterProjectId: state.filterProjectId, flowRootSymbolId: state.flowRootSymbolId, flowRootMethodName: state.flowRootMethodName, inspectorTab: state.inspectorTab };
+    updatedHistory[historyIndex] = { tab: state.activeTab, symbolId: state.selectedSymbolId, methodName: state.selectedMethodName, filterProjectId: state.filterProjectId, flowRootSymbolId: state.flowRootSymbolId, flowRootMethodName: state.flowRootMethodName, sourceTarget: state.sourceTarget };
     set({
       history: updatedHistory,
       historyIndex: historyIndex - 1,
@@ -604,7 +617,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       filterProjectId: target.filterProjectId,
       flowRootSymbolId: target.flowRootSymbolId ?? target.symbolId,
       flowRootMethodName: target.flowRootMethodName ?? target.methodName,
-      inspectorTab: target.inspectorTab ?? "contract",
+      sourceTarget: target.sourceTarget ?? null,
+      contractTestMethodId: null,
     });
   },
   goForward: () => {
@@ -613,7 +627,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (historyIndex >= history.length - 1) return;
     const target = history[historyIndex + 1];
     const updatedHistory = [...history];
-    updatedHistory[historyIndex] = { tab: state.activeTab, symbolId: state.selectedSymbolId, methodName: state.selectedMethodName, filterProjectId: state.filterProjectId, flowRootSymbolId: state.flowRootSymbolId, flowRootMethodName: state.flowRootMethodName, inspectorTab: state.inspectorTab };
+    updatedHistory[historyIndex] = { tab: state.activeTab, symbolId: state.selectedSymbolId, methodName: state.selectedMethodName, filterProjectId: state.filterProjectId, flowRootSymbolId: state.flowRootSymbolId, flowRootMethodName: state.flowRootMethodName, sourceTarget: state.sourceTarget };
     set({
       history: updatedHistory,
       historyIndex: historyIndex + 1,
@@ -623,7 +637,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       filterProjectId: target.filterProjectId,
       flowRootSymbolId: target.flowRootSymbolId ?? target.symbolId,
       flowRootMethodName: target.flowRootMethodName ?? target.methodName,
-      inspectorTab: target.inspectorTab ?? "contract",
+      sourceTarget: target.sourceTarget ?? null,
+      contractTestMethodId: null,
     });
   },
 
@@ -695,6 +710,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         recentEnvironments,
         activeSnapshot: snapshot,
         activeTab: "projects",
+        sourceTarget: null,
+        contractTestMethodId: null,
         flowRootSymbolId: null,
         flowRootMethodName: null,
         history: [],
@@ -748,6 +765,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set({
         activeSnapshot: snapshot,
         activeTab: "projects",
+        sourceTarget: null,
+        contractTestMethodId: null,
         selectedSymbolId: initial.symbolId,
         selectedMethodName: initial.methodName,
         flowRootSymbolId: initial.symbolId,
@@ -807,6 +826,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       environments,
       activeSnapshot: null,
+      sourceTarget: null,
+      contractTestMethodId: null,
       isLoading: false,
       projectionError: null,
       projectionLoading: false,
@@ -939,8 +960,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const flowRootSymbolId = activeTab === "flow" && !existingRoot ? s.selectedSymbolId : s.flowRootSymbolId;
     const flowRootMethodName = activeTab === "flow" && !existingRoot ? s.selectedMethodName : s.flowRootMethodName;
     const entry: NavEntry = { tab: activeTab, symbolId: activeTab === "flow" ? flowRootSymbolId : selectedSymbolId, methodName: activeTab === "flow" ? flowRootMethodName : selectedMethodName, filterProjectId: s.filterProjectId, flowRootSymbolId, flowRootMethodName };
-    const nextHist = appendHistory(s, { ...entry, inspectorTab: s.inspectorTab });
-    set({ activeTab, selectedSymbolId: entry.symbolId, selectedMethodName: entry.methodName, flowRootSymbolId, flowRootMethodName, history: nextHist, historyIndex: nextHist.length - 1 });
+    const nextHist = appendHistory(s, entry);
+    set({ activeTab, selectedSymbolId: entry.symbolId, selectedMethodName: entry.methodName, flowRootSymbolId, flowRootMethodName, sourceTarget: null, contractTestMethodId: null, history: nextHist, historyIndex: nextHist.length - 1 });
   },
 
   toggleRailSection: (section) => {
@@ -953,8 +974,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   setLeftPanelOpen: (leftPanelOpen) => set({ leftPanelOpen }),
-  setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
-  setInspectorTab: (inspectorTab) => set({ inspectorTab }),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
   setFilterProjectId: (filterProjectId) => set({ filterProjectId }),
 
@@ -977,22 +996,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       flowRootMethodName: s.flowRootMethodName,
     };
     if (s.activeTab === "flow") { entry.flowRootSymbolId = symbolId; entry.flowRootMethodName = resolvedMethod; }
-    const nextHist = appendHistory(s, { ...entry, inspectorTab: s.inspectorTab });
+    const nextHist = appendHistory(s, { ...entry, sourceTarget: s.sourceTarget });
     set({
       flowRootSymbolId: entry.flowRootSymbolId,
       flowRootMethodName: entry.flowRootMethodName,
       selectedSymbolId: symbolId,
       selectedMethodName: resolvedMethod,
-      rightPanelOpen: true,
       history: nextHist,
       historyIndex: nextHist.length - 1,
     });
   },
 
-  focusSymbolInTab: (symbolId, tab, methodName, openInspector = true) => {
+  focusSymbolInTab: (symbolId, tab, methodName, openSource = false) => {
     const s = get();
     const snap = s.activeSnapshot;
     const sym = snap?.symbols.find((item) => item.id === symbolId) ?? null;
+    const filterProjectId = s.filterProjectId !== null && sym ? sym.projectId : s.filterProjectId;
     const resolvedMethod =
       methodName !== undefined
         ? methodName
@@ -1003,12 +1022,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       tab,
       symbolId,
       methodName: resolvedMethod,
-      filterProjectId: s.filterProjectId,
+      filterProjectId,
       flowRootSymbolId: s.flowRootSymbolId,
       flowRootMethodName: s.flowRootMethodName,
     };
     if (tab === "flow") { entry.flowRootSymbolId = symbolId; entry.flowRootMethodName = resolvedMethod; }
-    const nextHist = appendHistory(s, { ...entry, inspectorTab: s.inspectorTab });
+    const sourceTarget = openSource ? { symbolId, methodName: resolvedMethod } : tab === s.activeTab ? s.sourceTarget : null;
+    const nextHist = appendHistory(s, { ...entry, sourceTarget });
     set({
       flowRootSymbolId: entry.flowRootSymbolId,
       flowRootMethodName: entry.flowRootMethodName,
@@ -1016,7 +1036,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       lastEntry: tab === "entrypoints" && snap && resolvedMethod && sym && (() => { const method = findMethodByReference(sym, resolvedMethod); return !!(method?.httpMethod || method?.soapOperation); })() ? { environmentId: snap.environment.id, symbolId, methodName: resolvedMethod } : s.lastEntry,
       selectedSymbolId: symbolId,
       selectedMethodName: resolvedMethod,
-      rightPanelOpen: openInspector ? true : s.rightPanelOpen,
+      filterProjectId,
+      sourceTarget,
+      contractTestMethodId: null,
       history: nextHist,
       historyIndex: nextHist.length - 1,
     });

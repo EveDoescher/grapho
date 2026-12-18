@@ -5,14 +5,13 @@ import {
   AlertCircle,
   RefreshCw,
   ChevronRight,
+  Code2,
   FolderKanban,
-  FolderPlus,
   GitFork,
   GitBranch,
   Layers,
   Network,
   Orbit,
-  PanelRight,
   PanelLeft,
   Search,
   Settings,
@@ -29,7 +28,7 @@ import { ExecutionFlowView } from "./components/views/ExecutionFlowView";
 import { LayersView } from "./components/views/LayersView";
 import { ClassAnatomyView } from "./components/views/ClassAnatomyView";
 import { Sidebar } from "./components/sidebar/Sidebar";
-import { InspectorDrawer } from "./components/inspector/InspectorDrawer";
+import { SourcePanel } from "./components/inspector/SourcePanel";
 import { CommandPalette } from "./components/shared/CommandPalette";
 import { SettingsModal } from "./components/settings/SettingsModal";
 import { WorkspaceTooltips } from "./components/shared/WorkspaceTooltips";
@@ -42,7 +41,7 @@ import { isTauriRuntime } from "./lib/tauriClient";
 import { CancelIndexButton } from "./components/shared/CancelIndexButton";
 import { findMethodByReference } from "./lib/flowModel";
 
-function useResize(initial: number, min: number, max: number, dir: 1 | -1) {
+function useResize(initial: number, min: number, max: number) {
   const [width, setWidth] = useState(initial);
   const start = useCallback(
     (e: React.MouseEvent) => {
@@ -50,7 +49,7 @@ function useResize(initial: number, min: number, max: number, dir: 1 | -1) {
       const startX = e.clientX;
       const base = width;
       const move = (ev: MouseEvent) =>
-        setWidth(Math.max(min, Math.min(max, base + dir * (ev.clientX - startX))));
+        setWidth(Math.max(min, Math.min(max, base + ev.clientX - startX)));
       const up = () => {
         window.removeEventListener("mousemove", move);
         window.removeEventListener("mouseup", up);
@@ -58,7 +57,7 @@ function useResize(initial: number, min: number, max: number, dir: 1 | -1) {
       window.addEventListener("mousemove", move);
       window.addEventListener("mouseup", up);
     },
-    [width, min, max, dir]
+    [width, min, max]
   );
   return [width, start] as const;
 }
@@ -82,7 +81,7 @@ export function App() {
   const loadProjection = useWorkspaceStore((s) => s.loadProjection);
   const activeTab = useWorkspaceStore((s) => s.activeTab);
   const leftPanelOpen = useWorkspaceStore((s) => s.leftPanelOpen);
-  const rightPanelOpen = useWorkspaceStore((s) => s.rightPanelOpen);
+  const sourceTarget = useWorkspaceStore((s) => s.sourceTarget);
   const isIndexing = useWorkspaceStore((s) => s.isIndexing);
   const errorMessage = useWorkspaceStore((s) => s.errorMessage);
   const selectedSymbolId = useWorkspaceStore((s) => s.selectedSymbolId);
@@ -102,14 +101,14 @@ export function App() {
   const setSettingsOpen = useWorkspaceStore((s) => s.setSettingsOpen);
 
   const closeEnvironmentToLauncher = useWorkspaceStore((s) => s.closeEnvironmentToLauncher);
-  const promptAndAddProject = useWorkspaceStore((s) => s.promptAndAddProject);
+  const setFilterProjectId = useWorkspaceStore((s) => s.setFilterProjectId);
   const setActiveTab = useWorkspaceStore((s) => s.setActiveTab);
   const setLeftPanelOpen = useWorkspaceStore((s) => s.setLeftPanelOpen);
-  const setRightPanelOpen = useWorkspaceStore((s) => s.setRightPanelOpen);
+  const openSource = useWorkspaceStore((s) => s.openSource);
+  const closeSource = useWorkspaceStore((s) => s.closeSource);
   const clearError = useWorkspaceStore((s) => s.clearError);
 
-  const [leftWidth, startLeft] = useResize(310, 240, 560, 1);
-  const [rightWidth, startRight] = useResize(400, 300, 680, -1);
+  const [leftWidth, startLeft] = useResize(310, 240, 560);
 
   useEffect(() => {
     loadEnvironments();
@@ -154,7 +153,7 @@ export function App() {
   const selectedGit = selectedProject ? freshness.find(f => f.projectId === selectedProject.id) : null;
 
   const tabs: { id: WorkspaceTab; label: string; icon: typeof Network; color: string }[] = [
-    { id: "projects", label: `Projetos (${projects.length})`, icon: FolderKanban, color: "amber" },
+    { id: "projects", label: "Projetos", icon: FolderKanban, color: "amber" },
     { id: "systems", label: "Arquitetura", icon: Network, color: "sky" },
     { id: "entrypoints", label: "Contratos", icon: Waypoints, color: "jade" },
     { id: "flow", label: "Fluxos", icon: GitFork, color: "teal" },
@@ -190,48 +189,67 @@ export function App() {
   };
 
   return (
-    <div className="flex h-screen w-screen flex-col gap-1.5 p-1.5">
-      {/* Top bar */}
-      <header className="island flex h-[46px] shrink-0 items-center justify-between gap-2 pl-1.5 pr-2 select-none">
-        <div className="flex h-full min-w-0 items-center gap-1.5">
-          <button
-            type="button"
-            className="btn btn-ghost !h-9 !gap-2 !px-2"
-            title="Voltar para a lista de ambientes"
-            onClick={closeEnvironmentToLauncher}
-          >
-            <EnvTile color={environment.color} icon={environment.icon} size={28} />
-            <span className="max-w-[150px] truncate text-[13px] font-semibold text-ink">
-              {environment.name}
-            </span>
-          </button>
-
-          <div className="flex items-center gap-0.5">
+    <div className="flex h-dvh w-full flex-col gap-2 p-2">
+      <header className="island shrink-0 select-none">
+        <div className="flex min-h-12 items-center justify-between gap-3 px-2">
+          <div className="flex h-full min-w-0 items-center gap-1.5">
             <button
               type="button"
-              className="btn btn-ghost btn-icon !h-7 !w-7"
-              title="Voltar (Alt+Left)"
-              aria-label="Voltar"
-              disabled={!canGoBack()}
-              onClick={goBack}
+              className="btn btn-ghost !h-9 !gap-2 !px-2"
+              title="Voltar para a lista de ambientes"
+              aria-label={`Voltar para ambientes · ${environment.name}`}
+              onClick={closeEnvironmentToLauncher}
             >
-              <ArrowLeft size={14} />
+              <EnvTile color={environment.color} icon={environment.icon} size={28} />
+              <span className="max-w-[150px] truncate text-[13px] font-semibold text-ink">
+                {environment.name}
+              </span>
             </button>
+
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon !h-7 !w-7"
+                title="Voltar no histórico (Alt+←)"
+                aria-label="Voltar no histórico"
+                disabled={!canGoBack()}
+                onClick={goBack}
+              >
+                <ArrowLeft size={14} />
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon !h-7 !w-7"
+                title="Avançar no histórico (Alt+→)"
+                aria-label="Avançar no histórico"
+                disabled={!canGoForward()}
+                onClick={goForward}
+              >
+                <ArrowRight size={14} />
+              </button>
+            </div>
+
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              className="btn btn-ghost btn-icon !h-7 !w-7"
-              title="Avancar (Alt+Right)"
-              aria-label="Avancar"
-              disabled={!canGoForward()}
-              onClick={goForward}
+              className="btn"
+              title="Buscar em todo o ambiente (Ctrl+K)"
+              aria-label="Buscar no ambiente"
+              onClick={() => setCommandPaletteOpen(true)}
             >
-              <ArrowRight size={14} />
+              <Search size={15} strokeWidth={1.8} />
+              <span className="hidden sm:inline">Buscar no ambiente</span>
+              <kbd className="workspace-search-shortcut text-[10px] text-ink-2">Ctrl+K</kbd>
+            </button>
+            {isIndexing && activeTab !== "projects" && <CancelIndexButton />}
+            <button type="button" className="btn btn-ghost btn-icon" title="Configurações (Ctrl+,)" aria-label="Configurações" onClick={() => setSettingsOpen(true)}>
+              <Settings size={17} strokeWidth={1.7} />
             </button>
           </div>
-
-          <div className="h-5 w-px bg-line" />
-
-          <nav className="workspace-navigation flex h-full items-stretch overflow-x-auto" aria-label="Visões do projeto">
+        </div>
+        <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-4 border-t border-line px-2">
+          <nav className="workspace-navigation flex min-w-0 flex-1 items-stretch overflow-x-auto" aria-label="Visões do ambiente">
             {tabs.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -243,57 +261,34 @@ export function App() {
                   className="tab"
                   onClick={() => setActiveTab(tab.id)}
                 >
-                  <Icon size={16} strokeWidth={1.7} style={{ color: `var(--c-${tab.color})` }} />
+                  <Icon size={16} strokeWidth={1.7} style={{ color: active ? `var(--c-${tab.color})` : undefined }} />
                   {tab.label}
                 </button>
               );
             })}
           </nav>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            className="btn"
-            title="Busca rapida global (Ctrl+K)"
-            onClick={() => setCommandPaletteOpen(true)}
-          >
-            <Search size={14} strokeWidth={1.8} className="text-ink-2" />
-            <span className="hidden text-ink-2 sm:inline">Buscar</span>
-            <span className="workspace-search-shortcut chip !h-4 !px-1 !text-[9.5px]">Ctrl+K</span>
-          </button>
-
-          {isIndexing ? <CancelIndexButton /> : <button
-            type="button"
-            className="btn btn-primary"
-            onClick={promptAndAddProject}
-          >
-            <FolderPlus size={15} strokeWidth={1.8} />
-            Adicionar projeto
-          </button>}
-
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon"
-            title="Configuracoes (Ctrl+,)"
-            aria-label="Configuracoes"
-            onClick={() => setSettingsOpen(true)}
-          >
-            <Settings size={16} strokeWidth={1.7} />
-          </button>
-
-          <button type="button" className="btn btn-ghost" aria-label={leftPanelOpen ? "Ocultar explorador" : "Mostrar explorador"} title={leftPanelOpen ? "Ocultar explorador" : "Mostrar explorador"} aria-pressed={leftPanelOpen} onClick={() => setLeftPanelOpen(!leftPanelOpen)}><PanelLeft size={17} /><span className="hidden xl:inline">Explorador</span></button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            title="Mostrar ou ocultar detalhes do elemento"
-            aria-label="Alternar inspetor"
-            aria-pressed={rightPanelOpen}
-            onClick={() => setRightPanelOpen(!rightPanelOpen)}
-            style={rightPanelOpen ? { background: "var(--select)", color: "var(--ink)" } : undefined}
-          >
-            <PanelRight size={17} strokeWidth={1.7} /><span className="hidden xl:inline">Detalhes</span>
-          </button>
+          <div className="flex min-w-0 items-center gap-1.5">
+            {projects.length > 1 && (
+              <label className="flex min-w-0 items-center gap-2 text-xs text-ink-2">
+                <span>Escopo</span>
+                <select className="input !h-8 !w-auto max-w-44" value={filterProjectId ?? ""} onChange={(event) => setFilterProjectId(event.target.value ? Number(event.target.value) : null)}>
+                  <option value="">Todos os projetos</option>
+                  {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                </select>
+              </label>
+            )}
+            {!activeSnapshot.partial && <>
+              <button type="button" className="btn btn-ghost" aria-label="Explorador" title="Mostrar ou ocultar explorador" aria-pressed={leftPanelOpen} onClick={() => setLeftPanelOpen(!leftPanelOpen)}>
+                <PanelLeft size={16} /><span className="hidden xl:inline">Explorador</span>
+              </button>
+              {activeTab !== "flow" && <button type="button" className="btn btn-ghost" aria-label="Código da seleção" aria-expanded={!!sourceTarget} aria-controls={sourceTarget ? "workspace-source" : undefined}
+                title={sourceTarget ? "Fechar código" : selectedSymbolId ? "Abrir o código da seleção" : "Selecione uma estrutura para abrir o código"}
+                disabled={!sourceTarget && !selectedSymbolId}
+                onClick={() => sourceTarget ? closeSource() : selectedSymbolId && openSource(selectedSymbolId, selectedMethodName)}>
+                <Code2 size={16} /> Código
+              </button>}
+            </>}
+          </div>
         </div>
       </header>
 
@@ -319,55 +314,38 @@ export function App() {
         </div>
       )}
 
-      {activeSnapshot.partial && <div className="px-2 text-[11px] text-ink-2" role="status">
-        {projectionError ? "Visão completa indisponível; resumos e busca continuam acessíveis." : projectionLoading ? "Carregando a visão completa; resumos e busca continuam acessíveis." : "Resumos e busca disponíveis; a visão completa será carregada quando solicitada."}
-      </div>}
-
-      <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-2 text-[11px] text-ink-2" aria-label="Localização atual">
-        <span>Visão:</span><strong className="text-ink">{tabs.find(tab => tab.id === activeTab)?.label}</strong>
-        <ChevronRight size={12} aria-hidden="true" /><span>Projetos:</span><strong className="max-w-48 truncate text-ink">{projects.find(project => project.id === filterProjectId)?.name ?? "Todos"}</strong>
-        {selectedSymbol && <><ChevronRight size={12} aria-hidden="true" /><span>Seleção:</span><strong className="max-w-56 truncate text-ink">{selectedSymbol.name}{selectedMethod ? ` · ${selectedMethod.signature || `${selectedMethod.name}()`}` : ""}</strong></>}
-      </div>
       {/* Workbench */}
       <div className="relative flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1" inert={!!sourceTarget}>
         {leftPanelOpen && !activeSnapshot.partial && (
           <>
             <Sidebar width={leftWidth} />
             <ResizeHandle onMouseDown={startLeft} />
           </>
         )}
-        {!leftPanelOpen && <div className="w-0" />}
 
-        <main className="island min-w-0 flex-1 overflow-hidden">
-          {renderCenterView()}
-        </main>
-
-        {rightPanelOpen && !activeSnapshot.partial && (
-          <>
-            <ResizeHandle onMouseDown={startRight} />
-            <InspectorDrawer width={rightWidth} />
-          </>
-        )}
+          <main className={activeTab === "flow" ? "island workspace-flow-surface min-w-0 flex-1 overflow-hidden" : "island min-w-0 flex-1 overflow-hidden"}>
+            {renderCenterView()}
+          </main>
+        </div>
+        {sourceTarget && <div className="absolute inset-0 z-30"><SourcePanel /></div>}
       </div>
 
       {/* Breadcrumb status bar */}
-      <footer className="island flex h-[30px] shrink-0 items-center justify-between gap-4 px-3 text-[11.5px] text-ink-2 select-none">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <EnvTile color={environment.color} icon={environment.icon} size={18} />
-          <span className="truncate">{environment.name}</span>
+      <footer className="island flex min-h-8 shrink-0 items-center justify-between gap-4 px-3 text-xs text-ink-2 select-none">
+        <div className="flex min-w-0 items-center gap-1.5" aria-label="Localização da seleção">
           {selectedProject && selectedSymbol && (
             <>
-              <ChevronRight size={13} className="shrink-0 text-ink-3" />
               <LanguageIcon
                 language={selectedProject.primaryLanguage}
                 version={selectedProject.languageVersion}
                 size={16}
               />
-              <span className="truncate">{selectedProject.name}</span>
+              <span className="truncate" title={selectedProject.name}>{selectedProject.name}</span>
               {selectedSymbol.packageName && (
                 <>
                   <ChevronRight size={13} className="shrink-0 text-ink-3" />
-                  <span className="truncate font-mono text-[11px] text-ink-3">
+                  <span className="truncate font-mono text-[11px] text-ink-2" title={selectedSymbol.packageName}>
                     {selectedSymbol.packageName}
                   </span>
                 </>
@@ -391,7 +369,7 @@ export function App() {
             {freshness.some(f => f.state !== "current") || freshnessError ? <AlertCircle size={13} style={{color: "var(--c-amber)"}} /> : <RefreshCw size={12} />}
             {isIndexing ? "Analisando…" : freshnessChecking ? "Verificando arquivos…" : !monitoringEnabled ? "Monitoramento pausado" : freshnessError ? "Verificação indisponível" : freshness.some(f => f.state === "changed") ? "Alterações detectadas" : freshness.some(f => f.state === "unavailable") ? "Projeto indisponível" : freshness.some(f => f.state === "unknown") ? "Reindexação necessária" : freshness.length === projects.length && projects.length ? "Arquivos verificados" : "Estado não verificado"}
           </button>}
-          <span className="font-mono">{projects.length} projeto(s) · {symbols.length} estruturas · somente leitura</span>
+          <span className="hidden tabular-nums sm:inline">{projects.length} {projects.length === 1 ? "projeto" : "projetos"} · somente leitura</span>
         </div>
       </footer>
 

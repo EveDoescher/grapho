@@ -21,6 +21,7 @@ export function EntryQuickDetails({ envId, revision, item }: { envId: number; re
   const defaultEditorId = useEditorsStore(s => s.defaultId);
   const openEditorSettings = useWorkspaceStore(s => s.openEditorSettings);
   const focusSymbol = useWorkspaceStore(s => s.focusSymbolInTab);
+  const openIndexedSource = useWorkspaceStore(s => s.openSource);
   const loadProjection = useWorkspaceStore(s => s.loadProjection);
 
   useEffect(() => {
@@ -64,7 +65,7 @@ export function EntryQuickDetails({ envId, revision, item }: { envId: number; re
         <p className="my-1">Parâmetros declarados: {details.method.parameters.length ? details.method.parameters.join(", ") : "nenhum"}</p>
       </div>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn" onClick={() => openSource(details.filePath, details.method.startLine)}>Abrir código</button>
+        <button type="button" className="btn" onClick={() => openIndexedSource(current.symbolId, details.method.id)}>Ver código</button>
         <button type="button" className="btn" onClick={() => { focusSymbol(current.symbolId, path.length === 1 ? "entrypoints" : "flow", current.callableId); void loadProjection(); }}>{path.length === 1 ? "Abrir contrato completo" : "Abrir fluxo completo"}</button>
         {path.length === 1 && <button type="button" className="btn" onClick={() => { focusSymbol(current.symbolId, "flow", current.callableId, false); void loadProjection(); }}>Abrir fluxo</button>}
       </div>
@@ -77,7 +78,9 @@ export function EntryQuickDetails({ envId, revision, item }: { envId: number; re
           <div className="mt-1 break-all">{occurrence.filePath}:{occurrence.line}</div>
           {occurrence.evidences.map((evidence, index) => <p className="my-1" key={`${evidence.rule}:${index}`}>{evidence.detail}{evidence.limitation ? ` · ${evidence.limitation}` : ""}</p>)}
           {occurrence.candidateSymbolIds.map(id => details.candidates.find(candidate => candidate.id === id)).filter(candidate => candidate !== undefined).map(candidate => <p key={candidate.id} className="my-1">Candidato: {candidate.projectName} · {candidate.qualifiedName || candidate.name}</p>)}
-          <button type="button" className="btn mt-1" onClick={() => openSource(occurrence.filePath, occurrence.line)}>Abrir evidência</button>
+          <button type="button" className="btn mt-1" onClick={() => occurrence.filePath === details.filePath
+            ? openIndexedSource(current.symbolId, details.method.id, occurrence.line)
+            : openSource(occurrence.filePath, occurrence.line)}>Abrir evidência</button>
           {occurrence.candidateSymbolIds.length === 1 && occurrence.candidateCallableIds.length === 1 && details.candidates.some(candidate => candidate.id === occurrence.candidateSymbolIds[0]) && <button type="button" className="btn ml-2 mt-1" onClick={() => setPath(previous => [...previous, { symbolId: occurrence.candidateSymbolIds[0], callableId: occurrence.candidateCallableIds[0], label: occurrence.targetName }])}>{occurrence.resolutionState === "resolved_statically" ? "Inspecionar destino" : "Inspecionar candidato"}</button>}
         </li>)}</ul>
         {details.candidatesTruncated && <p>Há candidatos adicionais não exibidos nesta página.</p>}

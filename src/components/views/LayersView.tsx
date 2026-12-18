@@ -19,7 +19,6 @@ import {
   EyeOff,
   GitFork,
   Layers,
-  Maximize2,
   Orbit,
   RotateCcw,
 } from "lucide-react";
@@ -45,6 +44,7 @@ interface SwimlaneNodeData extends Record<string, unknown> {
   hint: string;
   accent: string;
   count: number;
+  displayedCount: number;
   width: number;
   height: number;
 }
@@ -79,7 +79,7 @@ const LayerSwimlaneNode = memo(function LayerSwimlaneNode({
           </div>
           <div className="text-[10.5px] text-ink-2">{data.hint}</div>
         </div>
-        <span className="chip">{data.count}</span>
+        <span className="chip">{data.displayedCount < data.count ? `${data.displayedCount}/${data.count}` : data.count}</span>
       </div>
     </div>
   );
@@ -93,7 +93,6 @@ interface LayerSymbolNodeData extends Record<string, unknown> {
   selected: boolean;
   callerCount?: number;
   depCount?: number;
-  dimmed: boolean;
   onOpenFlow: () => void;
   onOpenClass: () => void;
 }
@@ -116,7 +115,6 @@ const LayerSymbolNode = memo(function LayerSymbolNode({
     <div
       className="group w-[276px] rounded-xl p-2.5 transition-opacity duration-150"
       style={{
-        opacity: data.dimmed ? 0.3 : 1,
         background: data.selected ? "var(--island-2)" : "var(--island-solid)",
         border: `${data.selected ? "2px" : "1.5px"} solid ${borderColor}`,
         boxShadow: data.selected
@@ -145,11 +143,12 @@ const LayerSymbolNode = memo(function LayerSymbolNode({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5">
+        {data.selected && <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             className="btn btn-ghost btn-icon nodrag nopan !h-6 !w-6"
-            title="Explorar fluxo"
+            title="Abrir fluxo da estrutura"
+            aria-label="Abrir fluxo da estrutura"
             onClick={(e) => {
               e.stopPropagation();
               data.onOpenFlow();
@@ -160,7 +159,8 @@ const LayerSymbolNode = memo(function LayerSymbolNode({
           <button
             type="button"
             className="btn btn-ghost btn-icon nodrag nopan !h-6 !w-6"
-            title="Diagrama de classes"
+            title="Abrir diagrama da classe"
+            aria-label="Abrir diagrama da classe"
             onClick={(e) => {
               e.stopPropagation();
               data.onOpenClass();
@@ -168,7 +168,7 @@ const LayerSymbolNode = memo(function LayerSymbolNode({
           >
             <Orbit size={12} style={{ color: "var(--c-orchid)" }} />
           </button>
-        </div>
+        </div>}
       </div>
 
       <div className="mt-2 flex items-center justify-between gap-2 border-t border-line pt-1.5">
@@ -237,6 +237,8 @@ const LAYER_NODE_TYPES = {
    SWIMLANE CANVAS INNER
    ============================================================================ */
 
+const LAYER_PAGE_SIZE = 10;
+
 function LayersCanvasInner({
   showAllWires,
 }: {
@@ -250,22 +252,23 @@ function LayersCanvasInner({
   const selectSymbol = useWorkspaceStore((s) => s.selectSymbol);
   const focusSymbolInTab = useWorkspaceStore((s) => s.focusSymbolInTab);
   const { fitView } = useReactFlow();
+  const [visiblePerLayer, setVisiblePerLayer] = useState(LAYER_PAGE_SIZE);
 
-  const { nodes, edges } = useMemo(() => {
-    if (!snapshot) return { nodes: [] as Node[], edges: [] as Edge[] };
+  const { nodes, edges, activeFocusedId, hasMore } = useMemo(() => {
+    if (!snapshot) return { nodes: [] as Node[], edges: [] as Edge[], activeFocusedId: null, hasMore: false };
 
     const idx = indexSymbols(snapshot);
     const projectsById = new Map<number, ProjectRecord>();
     for (const p of snapshot.projects) projectsById.set(p.id, p);
 
-    const visibleLayers = LAYERS.filter(
+    const availableLayers = LAYERS.filter(
       (l) => showSupportLayer || l.key !== "support"
     );
 
     const scopedSymbols = snapshot.symbols.filter(
       (s) =>
         (filterProjectId === null || s.projectId === filterProjectId) &&
-        visibleLayers.some((l) => l.key === layerOf(s.stereotype))
+        availableLayers.some((l) => l.key === layerOf(s.stereotype))
     );
 
     const visibleIdSet = new Set(scopedSymbols.map((s) => s.id));
@@ -295,6 +298,11 @@ function LayersCanvasInner({
         }
       }
     }
+    const displayedSymbols = activeFocusedId
+      ? scopedSymbols.filter(symbol => symbol.id === activeFocusedId || callersMap.has(symbol.id) || depsMap.has(symbol.id))
+      : scopedSymbols;
+    const occupiedLayers = new Set(displayedSymbols.map(symbol => layerOf(symbol.stereotype)));
+    const visibleLayers = availableLayers.filter(layer => occupiedLayers.has(layer.key));
 
     const LANE_WIDTH = 324;
     // Lane gap follows the widest wire label that can appear between lanes
@@ -307,13 +315,18 @@ function LayersCanvasInner({
     const CARD_STEP_Y = 116;
 
     const symbolsByLayer = new Map<string, SymbolRecord[]>();
+    const totalsByLayer = new Map<string, number>();
     let maxRows = 1;
+    let hasMore = false;
     for (const l of visibleLayers) {
-      const list = scopedSymbols
+      const list = displayedSymbols
         .filter((s) => layerOf(s.stereotype) === l.key)
         .sort((a, b) => a.name.localeCompare(b.name));
-      symbolsByLayer.set(l.key, list);
-      if (list.length > maxRows) maxRows = list.length;
+      const visible = activeFocusedId ? list : list.slice(0, visiblePerLayer);
+      totalsByLayer.set(l.key, list.length);
+      symbolsByLayer.set(l.key, visible);
+      maxRows = Math.max(maxRows, visible.length);
+      hasMore ||= visible.length < list.length;
     }
 
     const laneHeight = Math.max(420, HEADER_OFFSET + maxRows * CARD_STEP_Y + 32);
@@ -336,7 +349,8 @@ function LayersCanvasInner({
           label: layer.label,
           hint: layer.hint,
           accent: layer.color,
-          count: list.length,
+          count: totalsByLayer.get(layer.key) ?? 0,
+          displayedCount: list.length,
           width: LANE_WIDTH,
           height: laneHeight,
         },
@@ -347,7 +361,6 @@ function LayersCanvasInner({
         const isSelected = sym.id === activeFocusedId;
         const caller = callersMap.get(sym.id);
         const dep = depsMap.get(sym.id);
-        const isRelated = isSelected || !!caller || !!dep;
 
         const cardX = laneX + (LANE_WIDTH - 276) / 2;
         const cardY = 24 + HEADER_OFFSET + rowIdx * CARD_STEP_Y;
@@ -367,7 +380,6 @@ function LayersCanvasInner({
             selected: isSelected,
             callerCount: caller?.count,
             depCount: dep?.count,
-            dimmed: !!activeFocusedId && !isRelated,
             onOpenFlow: () => focusSymbolInTab(sym.id, "flow"),
             onOpenClass: () => focusSymbolInTab(sym.id, "class-diagram"),
           },
@@ -397,7 +409,6 @@ function LayersCanvasInner({
           source: callerId,
           target: activeFocusedId,
           type: "smoothstep",
-          animated: true,
           label: `chama (${meta.count})`,
           style: {
             stroke: jade,
@@ -432,7 +443,6 @@ function LayersCanvasInner({
           source: activeFocusedId,
           target: depId,
           type: "smoothstep",
-          animated: true,
           label: `consome (${meta.count})`,
           style: {
             stroke: sky,
@@ -462,9 +472,10 @@ function LayersCanvasInner({
       }
     } else if (showAllWires) {
       const seenPairs = new Set<string>();
+      const renderedIds = new Set(nodeBoxes.map(box => box.id));
       for (const e of snapshot.edges) {
         if (e.sourceId === e.targetId) continue;
-        if (!visibleIdSet.has(e.sourceId) || !visibleIdSet.has(e.targetId)) continue;
+        if (!renderedIds.has(e.sourceId) || !renderedIds.has(e.targetId)) continue;
         const pairKey = `${e.sourceId}->${e.targetId}`;
         if (seenPairs.has(pairKey)) continue;
         seenPairs.add(pairKey);
@@ -488,46 +499,42 @@ function LayersCanvasInner({
       }
     }
 
-    return { nodes: outNodes, edges: routeZoneEdges(nodeBoxes, outEdges) };
+    return { nodes: outNodes, edges: routeZoneEdges(nodeBoxes, outEdges), activeFocusedId, hasMore };
   }, [
     snapshot,
     filterProjectId,
     selectedSymbolId,
     showSupportLayer,
     showAllWires,
+    visiblePerLayer,
     theme,
     focusSymbolInTab,
   ]);
 
   useEffect(() => {
     if (nodes.length === 0) return;
-    const t = setTimeout(() => fitView({ padding: 0.1, duration: 240 }), 50);
+    const t = setTimeout(() => fitView({ padding: 0.12, maxZoom: 1 }), 50);
     return () => clearTimeout(t);
-  }, [showSupportLayer, filterProjectId, fitView, nodes.length]);
+  }, [showSupportLayer, filterProjectId, activeFocusedId, fitView, nodes.length]);
 
   const dotColor = readCssVar("canvas-dot", "rgba(255,255,255,0.08)");
 
   return (
     <div className="relative h-full w-full">
       <div className="pointer-events-none absolute right-3 top-3 z-10 flex items-center gap-1.5">
-        {selectedSymbolId && (
+        {hasMore && <button type="button" className="btn pointer-events-auto" onClick={() => setVisiblePerLayer(count => count + LAYER_PAGE_SIZE)}>
+          Mostrar mais estruturas por camada
+        </button>}
+        {activeFocusedId && (
           <button
             type="button"
             className="btn pointer-events-auto !h-7 bg-island-solid/95 !px-2.5 !text-[11px]"
             onClick={() => selectSymbol(null)}
           >
             <RotateCcw size={12} />
-            Limpar isolamento
+            Mostrar todas as estruturas
           </button>
         )}
-        <button
-          type="button"
-          className="btn pointer-events-auto !h-7 bg-island-solid/95 !px-2.5 !text-[11px]"
-          onClick={() => fitView({ padding: 0.1, duration: 250 })}
-        >
-          <Maximize2 size={12} />
-          Enquadrar
-        </button>
       </div>
 
       <ReactFlow
@@ -537,7 +544,7 @@ function LayersCanvasInner({
         edgeTypes={ROUTED_EDGE_TYPES}
         onNodeClick={(_, node) => {
           if (node.type === "layerSymbol") {
-            selectSymbol(node.id);
+            focusSymbolInTab(node.id, "layers", null, false);
           }
         }}
         onPaneClick={() => selectSymbol(null)}
@@ -579,7 +586,7 @@ export function LayersView() {
   const showSupportLayer = useWorkspaceStore((s) => s.showSupportLayer);
   const setShowSupportLayer = useWorkspaceStore((s) => s.setShowSupportLayer);
 
-  const [showAllWires, setShowAllWires] = useState(true);
+  const [showAllWires, setShowAllWires] = useState(false);
 
   if (!snapshot) return null;
 
@@ -593,46 +600,44 @@ export function LayersView() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line bg-island-2/70 px-4 py-2.5 select-none">
+      <div className="view-header">
         <div className="flex items-center gap-2.5">
           <Layers size={16} style={{ color: "var(--c-violet)" }} />
           <div>
-            <h2 className="m-0 text-[14px] font-semibold text-ink">
-              Raias e Camadas Arquiteturais
-            </h2>
-            <p className="m-0 text-[11px] text-ink-2">
-              Clique em qualquer componente para isolar as conexoes de quem o chama (verde) e o que ele consome (azul).
+            <h1 className="view-title">Estruturas por camada</h1>
+            <p className="view-description">
+              Selecione uma estrutura para ver quem a chama e de que ela depende.
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            className="btn !h-7 !text-[11px]"
+            className="btn aria-pressed:!bg-select"
+            aria-pressed={showAllWires}
             onClick={() => setShowAllWires(!showAllWires)}
           >
-            {showAllWires
-              ? "Ocultar malha geral"
-              : "Mostrar malha entre camadas"}
+            Conexões entre estruturas visíveis
           </button>
 
           <button
             type="button"
-            className="btn !h-7 !text-[11px]"
+            className="btn aria-pressed:!bg-select"
+            aria-pressed={showSupportLayer}
             onClick={() => setShowSupportLayer(!showSupportLayer)}
           >
             {showSupportLayer ? <EyeOff size={13} /> : <Eye size={13} />}
             {showSupportLayer
-              ? "Ocultar apoio (DTOs e erros)"
-              : `Mostrar apoio (${supportCount})`}
+              ? "Ocultar estruturas de apoio"
+              : `Mostrar estruturas de apoio (${supportCount})`}
           </button>
         </div>
       </div>
 
       <div className="min-h-0 flex-1">
         <ReactFlowProvider>
-          <LayersCanvasInner showAllWires={showAllWires} />
+          <LayersCanvasInner key={filterProjectId} showAllWires={showAllWires} />
         </ReactFlowProvider>
       </div>
     </div>
