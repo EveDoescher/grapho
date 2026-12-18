@@ -198,6 +198,11 @@ export interface ThrownExceptionSite {
   line: number;
 }
 
+export type FlowInstruction =
+  | { kind: "call" | "throw" | "return"; index: number }
+  | { kind: "decision"; condition: string; line: number; whenTrue: FlowInstruction[]; whenFalse: FlowInstruction[] }
+  | { kind: "inspect"; construct: string; line: number };
+
 export interface MethodSummary {
   id: string;
   name: string;
@@ -223,6 +228,8 @@ export interface MethodSummary {
   sqlTables: string[];
   conditions?: { text: string; line: number; kind: string }[];
   sqlQueries?: { text: string; line: number; kind: string }[];
+  returnSites?: { expression: string | null; condition: string | null; line: number }[];
+  controlFlow?: FlowInstruction[];
 }
 
 export interface SymbolRecord {

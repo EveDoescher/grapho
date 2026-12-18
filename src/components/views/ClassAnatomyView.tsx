@@ -40,7 +40,8 @@ import {
   parseParam,
   simpleType,
 } from "../../lib/flowModel";
-import { readCssVar, readThemeColor } from "../../lib/palette";
+import { diagramColor, diagramSymbolColor, readCssVar, readDiagramColor } from "../../lib/palette";
+import { DiagramLegend } from "../shared/DiagramLegend";
 import { LanguageIcon } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
 import { useMeasuredSizes, withMeasuredSizes } from "../../lib/useMeasuredSizes";
@@ -57,27 +58,16 @@ const elk = new ELK();
 type DiagramDirection = "RIGHT" | "DOWN";
 type EdgeKindFilter = "EXTENDS" | "CALLS" | "IMPLEMENTS" | "DEPENDS_ON" | "THROWS";
 
-function stereotypeMeta(kind: string, stereotype: Stereotype): { tag: string; accent: string } {
-  if (kind === "Interface") return { tag: "<<Interface>>", accent: "jade" };
-  if (kind === "Enum") return { tag: "<<Enum>>", accent: "violet" };
-  switch (stereotype) {
-    case "REST":
-      return { tag: "<<REST Controller>>", accent: "jade" };
-    case "SOAP":
-      return { tag: "<<SOAP Endpoint>>", accent: "sky" };
-    case "SERVICE":
-      return { tag: "<<Service>>", accent: "violet" };
-    case "CICS":
-      return { tag: "<<Mainframe CICS>>", accent: "orange" };
-    case "DB":
-      return { tag: "<<Repository / DAO>>", accent: "teal" };
-    case "PAYLOAD":
-      return { tag: "<<DTO / Contrato>>", accent: "amber" };
-    case "ERROR":
-      return { tag: "<<Exception>>", accent: "rose" };
-    default:
-      return { tag: "<<Class>>", accent: "sky" };
-  }
+function stereotypeTag(kind: string, stereotype: Stereotype): string {
+  if (kind === "Interface") return "<<Interface>>";
+  if (kind === "Enum") return "<<Enum>>";
+  if (kind === "Record") return "<<Record>>";
+  const tags: Record<Stereotype, string> = {
+    REST: "<<REST Controller>>", SOAP: "<<SOAP Endpoint>>", SERVICE: "<<Service>>",
+    CICS: "<<Mainframe CICS>>", DB: "<<Repository / DAO>>", PAYLOAD: "<<DTO / Contrato>>",
+    ERROR: "<<Exception>>", CLASS: "<<Class>>",
+  };
+  return tags[stereotype];
 }
 
 /* ============================================================================
@@ -108,8 +98,7 @@ const UmlClassNode = memo(function UmlClassNode({
   data,
 }: NodeProps<Node<UmlClassNodeData, "umlClass">>) {
   const { symbol } = data;
-  const meta = stereotypeMeta(symbol.kind, symbol.stereotype);
-  const c = `var(--c-${meta.accent})`;
+  const c = diagramColor(symbol.stereotype === "ERROR" ? "failure" : diagramSymbolColor(symbol.kind, symbol.stereotype));
   const isFocal = data.role === "focal";
 
   const inPos = data.direction === "RIGHT" ? Position.Left : Position.Top;
@@ -130,14 +119,7 @@ const UmlClassNode = memo(function UmlClassNode({
     ? Math.max(0, symbol.methods.length - visibleMethods.length)
     : 0;
 
-  const roleBadge =
-    data.role === "focal"
-      ? { label: "Em foco", color: meta.accent }
-      : data.role === "caller"
-      ? { label: "Chamador", color: "jade" }
-      : data.role === "dependency"
-      ? { label: "Dependencia", color: "sky" }
-      : { label: "Expandida", color: "orchid" };
+  const roleLabel = { focal: "Em foco", caller: "Chamador", dependency: "Dependência", expanded: "Expandida" }[data.role];
 
   return (
     <div
@@ -146,9 +128,9 @@ const UmlClassNode = memo(function UmlClassNode({
         background: "var(--island-solid)",
         border: isFocal
           ? `2px solid ${c}`
-          : `1.5px solid color-mix(in srgb, ${c} 42%, var(--line-strong))`,
+          : `1.5px solid color-mix(in srgb, ${c} var(--diagram-border-strength), var(--line-strong))`,
         boxShadow: isFocal
-          ? `0 0 0 4px color-mix(in srgb, ${c} 22%, transparent), var(--shadow-pop)`
+          ? "var(--shadow-pop)"
           : "var(--shadow-island)",
       }}
     >
@@ -162,7 +144,7 @@ const UmlClassNode = memo(function UmlClassNode({
       <div
         className="rounded-t-[14px] px-3.5 py-2.5"
         style={{
-          background: `linear-gradient(135deg, color-mix(in srgb, ${c} 18%, transparent), color-mix(in srgb, ${c} 6%, transparent))`,
+          background: `color-mix(in srgb, ${c} var(--diagram-surface-strength), var(--island-solid))`,
           borderBottom: "1px solid var(--line)",
         }}
       >
@@ -171,21 +153,17 @@ const UmlClassNode = memo(function UmlClassNode({
             className="font-mono text-[10px] font-semibold"
             style={{ color: c }}
           >
-            {meta.tag}
+            {stereotypeTag(symbol.kind, symbol.stereotype)}
           </span>
           <span
-            className="rounded px-1.5 py-0.5 font-mono text-[9.5px] font-bold"
-            style={{
-              color: `var(--c-${roleBadge.color})`,
-              background: `color-mix(in srgb, var(--c-${roleBadge.color}) 16%, transparent)`,
-            }}
+            className="rounded bg-field px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-ink-2"
           >
-            {roleBadge.label}
+            {roleLabel}
           </span>
         </div>
 
         <div className="mt-1.5 flex items-start gap-2">
-          <SymbolIcon kind={symbol.kind} size={20} />
+          <SymbolIcon kind={symbol.kind} stereotype={symbol.stereotype} size={20} />
           <div className="min-w-0 flex-1">
             <div className="break-words text-[13.5px] font-bold leading-snug text-ink">
               {symbol.name}
@@ -252,8 +230,8 @@ const UmlClassNode = memo(function UmlClassNode({
                 key={iface}
                 className="rounded px-1.5 py-0.5"
                 style={{
-                  color: "var(--c-jade)",
-                  background: "color-mix(in srgb, var(--c-jade) 13%, transparent)",
+                  color: "var(--diagram-interface)",
+                  background: "color-mix(in srgb, var(--diagram-interface) 13%, transparent)",
                 }}
               >
                 implements {simpleType(iface)}
@@ -281,14 +259,14 @@ const UmlClassNode = memo(function UmlClassNode({
                   {f.required && (
                     <span
                       className="text-[10px] font-bold"
-                      style={{ color: "var(--c-orange)" }}
+                      style={{ color: "var(--diagram-field)" }}
                       title="Campo obrigatorio (@NotNull)"
                     >
                       *
                     </span>
                   )}
                 </div>
-                <span className="shrink-0 text-[10.5px]" style={{ color: "var(--c-orchid)" }}>
+                <span className="shrink-0 text-[10.5px]" style={{ color: "var(--ink-2)" }}>
                   {simpleType(f.fieldType)}
                 </span>
               </div>
@@ -335,7 +313,7 @@ const UmlClassNode = memo(function UmlClassNode({
                       <span className="font-semibold">{m.name}</span>
                       <span className="text-ink-3">({paramsText})</span>
                       {m.returnType && m.returnType !== "void" && (
-                        <span style={{ color: "var(--c-sky)" }}>
+                        <span style={{ color: "var(--ink-2)" }}>
                           : {simpleType(m.returnType)}
                         </span>
                       )}
@@ -351,7 +329,7 @@ const UmlClassNode = memo(function UmlClassNode({
                       data.onOpenFlow(m.id);
                     }}
                   >
-                    <GitFork size={11} style={{ color: "var(--c-jade)" }} />
+                    <GitFork size={11} style={{ color: "var(--diagram-link)" }} />
                   </button>
                 </div>
               );
@@ -383,7 +361,7 @@ const UmlClassNode = memo(function UmlClassNode({
               type="button"
               className="btn nodrag nopan !h-6 !px-2 !text-[10.5px]"
               style={{
-                borderColor: `color-mix(in srgb, ${c} 50%, var(--line-strong))`,
+                borderColor: `color-mix(in srgb, ${c} var(--diagram-border-strength), var(--line-strong))`,
               }}
               onClick={(e) => {
                 e.stopPropagation();
@@ -567,10 +545,8 @@ function ClassDiagramCanvasInner({
       }
     }
 
-    const sky = readThemeColor("sky", "#5aa7ff");
-    const jade = readThemeColor("jade", "#43c59a");
-    const orchid = readThemeColor("orchid", "#d27be0");
-    const rose = readThemeColor("rose", "#f0768a");
+    const linkColor = readDiagramColor("link");
+    const failureColor = readDiagramColor("failure");
     const islandSolid = readCssVar("island-solid", "#1e2128");
     const ink = readCssVar("ink", "#e9ebf0");
     const lineStrong = readCssVar("line-strong", "rgba(255,255,255,0.16)");
@@ -581,13 +557,7 @@ function ClassDiagramCanvasInner({
       const isCalls = g.edgeKind === "CALLS";
       const isThrows = g.edgeKind === "THROWS";
 
-      const color = isImplements || isExtends
-        ? jade
-        : isCalls
-        ? sky
-        : isThrows
-        ? rose
-        : orchid;
+      const color = isThrows ? failureColor : linkColor;
 
       const badgeText = isExtends ? "extends (declarado)" : isImplements
         ? "implements (estático)"
@@ -782,10 +752,7 @@ function ClassDiagramCanvasInner({
         position="bottom-left"
         nodeColor={(n) => {
           const d = n.data as UmlClassNodeData;
-          if (d.role === "focal") return readThemeColor("violet", "#a18bff");
-          if (d.role === "caller") return readThemeColor("jade", "#43c59a");
-          if (d.role === "dependency") return readThemeColor("sky", "#5aa7ff");
-          return readThemeColor("orchid", "#d27be0");
+          return readDiagramColor(d.symbol.stereotype === "ERROR" ? "failure" : diagramSymbolColor(d.symbol.kind, d.symbol.stereotype));
         }}
         maskColor="rgba(10, 13, 18, 0.55)"
         style={{
@@ -794,6 +761,7 @@ function ClassDiagramCanvasInner({
           borderRadius: 12,
         }}
       />
+      <DiagramLegend colors={["class", "interface", "method", "object", "field", "enum", "failure"]} />
     </ReactFlow>
   );
 }
@@ -802,12 +770,12 @@ function ClassDiagramCanvasInner({
    MAIN CLASS DIAGRAM VIEW
    ============================================================================ */
 
-const EDGE_LEGEND: { kind: EdgeKindFilter; label: string; color: string }[] = [
-  { kind: "EXTENDS", label: "Herança", color: "jade" },
-  { kind: "CALLS", label: "Chamadas possíveis", color: "sky" },
-  { kind: "IMPLEMENTS", label: "Implementa", color: "jade" },
-  { kind: "DEPENDS_ON", label: "Injecao / Tipo", color: "orchid" },
-  { kind: "THROWS", label: "Excecoes", color: "rose" },
+const EDGE_LEGEND: { kind: EdgeKindFilter; label: string; color: "link" | "failure" }[] = [
+  { kind: "EXTENDS", label: "Herança", color: "link" },
+  { kind: "CALLS", label: "Chamadas possíveis", color: "link" },
+  { kind: "IMPLEMENTS", label: "Implementa", color: "link" },
+  { kind: "DEPENDS_ON", label: "Injecao / Tipo", color: "link" },
+  { kind: "THROWS", label: "Excecoes", color: "failure" },
 ];
 
 interface SavedClassView {
@@ -903,7 +871,7 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
     <div className="flex h-full flex-col overflow-hidden">
       <div className="view-header">
         <div className="flex min-w-0 items-center gap-2">
-          <SymbolIcon kind={focalSymbol.kind} size={19} />
+          <SymbolIcon kind={focalSymbol.kind} stereotype={focalSymbol.stereotype} size={19} />
           <div className="min-w-0"><h1 className="view-title">{focalSymbol.name}</h1>
             {focalSymbol.packageName && <p className="view-description break-all font-mono">{focalSymbol.packageName}</p>}
           </div>
@@ -913,7 +881,7 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
             className="btn !h-7 !px-2.5 !text-[11px]"
             onClick={() => focusSymbolInTab(focalSymbol.id, "flow", undefined, false)}
           >
-            <GitFork size={12} style={{ color: "var(--c-jade)" }} />
+            <GitFork size={12} style={{ color: "var(--diagram-link)" }} />
             Abrir fluxo inicial
           </button>}
       </div>
@@ -981,7 +949,7 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
           <details className="relative"><summary className="btn cursor-pointer !h-7">Tipos de relação ({activeEdgeKinds.size})</summary><div className="absolute right-0 top-full z-20 mt-1 flex w-56 flex-col gap-1 rounded-lg border border-line-strong bg-island-solid p-2 shadow-lg">
             {EDGE_LEGEND.map((item) => {
               const active = activeEdgeKinds.has(item.kind);
-              const c = `var(--c-${item.color})`;
+              const c = diagramColor(item.color);
               return (
                 <button
                   key={item.kind}
@@ -992,7 +960,7 @@ function ClassAnatomyViewInner({ viewKey }: { viewKey: string }) {
                   style={{
                     opacity: active ? 1 : 0.4,
                     borderColor: active
-                      ? `color-mix(in srgb, ${c} 45%, var(--line-strong))`
+                      ? `color-mix(in srgb, ${c} var(--diagram-border-strength), var(--line-strong))`
                       : "var(--line)",
                     background: active
                       ? `color-mix(in srgb, ${c} 12%, var(--field))`

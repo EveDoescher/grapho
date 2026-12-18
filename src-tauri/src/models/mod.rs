@@ -141,6 +141,29 @@ pub struct ThrownExceptionSite {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReturnSite {
+    pub expression: Option<String>,
+    pub condition: Option<String>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum FlowInstruction {
+    Call { index: usize },
+    Throw { index: usize },
+    Return { index: usize },
+    Decision {
+        condition: String,
+        line: usize,
+        when_true: Vec<FlowInstruction>,
+        when_false: Vec<FlowInstruction>,
+    },
+    Inspect { construct: String, line: usize },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceFact {
     pub text: String,
     pub line: usize,
@@ -186,6 +209,10 @@ pub struct MethodSummary {
     pub conditions: Vec<SourceFact>,
     #[serde(default)]
     pub sql_queries: Vec<SourceFact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_sites: Option<Vec<ReturnSite>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_flow: Option<Vec<FlowInstruction>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

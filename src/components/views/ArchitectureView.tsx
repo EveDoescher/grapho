@@ -27,7 +27,8 @@ import {
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { LAYERS, layerOf } from "../../lib/flowModel";
-import { readCssVar, readThemeColor } from "../../lib/palette";
+import { diagramColor, readCssVar, readDiagramColor, type DiagramColor } from "../../lib/palette";
+import { DiagramLegend } from "../shared/DiagramLegend";
 import {
   LanguageIcon,
   TechBadge,
@@ -49,7 +50,7 @@ import {
 interface ZoneData extends Record<string, unknown> {
   title: string;
   subtitle: string;
-  accent: string;
+  accent: DiagramColor;
   width: number;
   height: number;
 }
@@ -57,7 +58,7 @@ interface ZoneData extends Record<string, unknown> {
 const ArchZoneNode = memo(function ArchZoneNode({
   data,
 }: NodeProps<Node<ZoneData, "archZone">>) {
-  const c = `var(--c-${data.accent})`;
+  const c = diagramColor(data.accent);
   return (
     <div
       className="pointer-events-none rounded-2xl p-4 select-none"
@@ -100,8 +101,7 @@ interface EntryController {
 const ArchEntryPortNode = memo(function ArchEntryPortNode({
   data,
 }: NodeProps<Node<EntryPortData, "archEntryPort">>) {
-  const color = data.protocol === "REST" ? "jade" : "sky";
-  const c = `var(--c-${color})`;
+  const c = diagramColor("entry");
 
   return (
     <div
@@ -112,17 +112,17 @@ const ArchEntryPortNode = memo(function ArchEntryPortNode({
         border: `1.5px solid ${
           data.highlighted
             ? c
-            : `color-mix(in srgb, ${c} 42%, var(--line-strong))`
+            : `color-mix(in srgb, ${c} var(--diagram-border-strength), var(--line-strong))`
         }`,
         boxShadow: data.highlighted
-          ? `0 0 0 3px color-mix(in srgb, ${c} 22%, transparent), var(--shadow-island)`
+          ? "var(--shadow-island)"
           : "var(--shadow-island)",
       }}
     >
       <div
         className="flex items-center justify-between gap-2 rounded-t-2xl px-3.5 py-2.5"
         style={{
-          background: `color-mix(in srgb, ${c} 14%, transparent)`,
+          background: `color-mix(in srgb, ${c} var(--diagram-surface-strength), var(--island-solid))`,
           borderBottom: "1px solid var(--line)",
         }}
       >
@@ -180,7 +180,7 @@ interface ProjectNodeData extends Record<string, unknown> {
   primaryLanguage: string;
   languageVersion: string | null;
   technologies: string[];
-  layerCounts: { key: string; label: string; color: string; count: number }[];
+  layerCounts: { key: string; label: string; color: DiagramColor; count: number }[];
   packages: string[];
   expanded: boolean;
   dimmed: boolean;
@@ -210,7 +210,7 @@ const ArchProjectNode = memo(function ArchProjectNode({
         type="target"
         position={Position.Left}
         className="!h-3 !w-3 !border-0"
-        style={{ background: "var(--c-sky)" }}
+        style={{ background: "var(--diagram-link)" }}
       />
 
       {/* Top Header with Official Brand Language + Era SVG */}
@@ -218,7 +218,7 @@ const ArchProjectNode = memo(function ArchProjectNode({
         className="flex items-start justify-between gap-3 rounded-t-2xl px-4 py-3.5"
         style={{
           background:
-            "linear-gradient(135deg, color-mix(in srgb, var(--c-sky) 13%, transparent), color-mix(in srgb, var(--c-violet) 8%, transparent))",
+            "linear-gradient(135deg, color-mix(in srgb, var(--diagram-link) 13%, transparent), color-mix(in srgb, var(--diagram-link) 8%, transparent))",
           borderBottom: "1px solid var(--line)",
         }}
       >
@@ -253,7 +253,7 @@ const ArchProjectNode = memo(function ArchProjectNode({
             data.onOpenLayers(data.projectId);
           }}
         >
-          <Layers size={13} style={{ color: "var(--c-violet)" }} />
+          <Layers size={13} style={{ color: "var(--diagram-link)" }} />
           Ver camadas
         </button>
       </div>
@@ -276,14 +276,14 @@ const ArchProjectNode = memo(function ArchProjectNode({
                 key={lc.key}
                 className="rounded-lg px-2 py-1.5 text-left"
                 style={{
-                  background: `color-mix(in srgb, var(--c-${lc.color}) 12%, var(--field))`,
-                  border: `1px solid color-mix(in srgb, var(--c-${lc.color}) 30%, transparent)`,
+                  background: `color-mix(in srgb, ${diagramColor(lc.color)} var(--diagram-surface-strength), var(--field))`,
+                  border: `1px solid color-mix(in srgb, ${diagramColor(lc.color)} var(--diagram-border-strength), var(--line-strong))`,
                 }}
               >
                 <div className="text-[10px] font-medium text-ink-2">{lc.label}</div>
                 <div
                   className="font-mono text-[14px] font-bold tabular-nums"
-                  style={{ color: `var(--c-${lc.color})` }}
+                  style={{ color: diagramColor(lc.color) }}
                 >
                   {lc.count}
                 </div>
@@ -337,7 +337,7 @@ const ArchProjectNode = memo(function ArchProjectNode({
         type="source"
         position={Position.Right}
         className="!h-3 !w-3 !border-0"
-        style={{ background: "var(--c-violet)" }}
+        style={{ background: "var(--diagram-link)" }}
       />
     </div>
   );
@@ -359,9 +359,7 @@ const ArchExternalSystemNode = memo(function ArchExternalSystemNode({
   data,
 }: NodeProps<Node<ExternalSystemData, "archExternal">>) {
   const isDb = data.kind === "DB";
-  const isCics = data.kind === "CICS";
-  const color = isDb ? "teal" : isCics ? "orange" : "sky";
-  const c = `var(--c-${color})`;
+  const c = diagramColor(isDb ? "data" : "integration");
 
   return (
     <div
@@ -372,10 +370,10 @@ const ArchExternalSystemNode = memo(function ArchExternalSystemNode({
         border: `1.5px solid ${
           data.highlighted
             ? c
-            : `color-mix(in srgb, ${c} 44%, var(--line-strong))`
+            : `color-mix(in srgb, ${c} var(--diagram-border-strength), var(--line-strong))`
         }`,
         boxShadow: data.highlighted
-          ? `0 0 0 3px color-mix(in srgb, ${c} 22%, transparent), var(--shadow-island)`
+          ? "var(--shadow-island)"
           : "var(--shadow-island)",
       }}
     >
@@ -390,7 +388,7 @@ const ArchExternalSystemNode = memo(function ArchExternalSystemNode({
       <div
         className="flex items-center justify-between gap-2 rounded-t-2xl px-3.5 py-3"
         style={{
-          background: `color-mix(in srgb, ${c} 15%, transparent)`,
+          background: `color-mix(in srgb, ${c} var(--diagram-surface-strength), var(--island-solid))`,
           borderBottom: "1px solid var(--line)",
         }}
       >
@@ -592,7 +590,7 @@ function InnerArchitectureCanvas() {
       source: string;
       target: string;
       label: string;
-      colorKey: string;
+      colorKey: DiagramColor;
     }[] = [];
 
     for (const ing of inboundGroups) {
@@ -601,7 +599,7 @@ function InnerArchitectureCanvas() {
         source: ing.id,
         target: `proj::${ing.projectId}`,
         label: ing.protocol === "REST" ? "HTTP / JSON" : "SOAP / WSDL",
-        colorKey: ing.protocol === "REST" ? "jade" : "sky",
+        colorKey: "entry",
       });
     }
 
@@ -615,7 +613,7 @@ function InnerArchitectureCanvas() {
           source: `proj::${lnk.fromProjectId}`,
           target: `proj::${lnk.toProjectId}`,
           label: `${lnk.linkKind === "MAVEN_CANDIDATE" ? "Maven · candidata" : lnk.linkKind} · ${lnk.detail}`,
-          colorKey: lnk.linkKind === "MAVEN_CANDIDATE" ? "amber" : "violet",
+          colorKey: "link",
         });
       }
     });
@@ -626,7 +624,7 @@ function InnerArchitectureCanvas() {
         source: `proj::${outg.projectId}`,
         target: outg.id,
         label: outg.kind === "DB" ? "JDBC / SQL" : "Commarea CICS",
-        colorKey: outg.kind === "DB" ? "teal" : "orange",
+        colorKey: outg.kind === "DB" ? "data" : "integration",
       });
     }
 
@@ -678,7 +676,7 @@ function InnerArchitectureCanvas() {
       const layerCounts = LAYERS.filter((l) => l.key !== "support").map((l) => ({
         key: l.key,
         label: l.label,
-        color: l.color,
+        color: l.key,
         count: pSyms.filter((s) => layerOf(s.stereotype) === l.key).length,
       }));
 
@@ -799,7 +797,7 @@ function InnerArchitectureCanvas() {
         data: {
           title: "Camada de Entrada",
           subtitle: `${inboundGroups.length} porta(s)`,
-          accent: "jade",
+          accent: "entry",
           width: 290 + 2 * zonePadding,
           height: totalHeight,
         },
@@ -815,7 +813,7 @@ function InnerArchitectureCanvas() {
         data: {
           title: "Projetos e módulos",
           subtitle: `${visibleProjects.length} projeto(s)`,
-          accent: "sky",
+          accent: "support",
           width: 430 + 2 * zonePadding,
           height: totalHeight,
         },
@@ -831,7 +829,7 @@ function InnerArchitectureCanvas() {
         data: {
           title: "Fronteiras Externas & Dados",
           subtitle: outboundGroups.length ? `${outboundGroups.length} destino(s)` : "Nenhum destino mapeado",
-          accent: "orange",
+          accent: "integration",
           width: 300 + 2 * zonePadding,
           height: totalHeight,
         },
@@ -844,7 +842,7 @@ function InnerArchitectureCanvas() {
         !focusedNodeId ||
         re.source === focusedNodeId ||
         re.target === focusedNodeId;
-      const stroke = active ? readThemeColor(re.colorKey) : mutedLine;
+      const stroke = active ? readDiagramColor(re.colorKey) : mutedLine;
 
       return {
         id: re.id,
@@ -990,13 +988,14 @@ function InnerArchitectureCanvas() {
             n.type === "archZone"
               ? "transparent"
               : n.type === "archEntryPort"
-              ? readThemeColor("jade")
+              ? readDiagramColor("entry")
               : n.type === "archExternal"
-              ? readThemeColor("orange")
-              : readThemeColor("sky")
+              ? readDiagramColor((n.data as ExternalSystemData).kind === "DB" ? "data" : "integration")
+              : readDiagramColor("support")
           }
         />
         <Controls showInteractive={false} />
+        <DiagramLegend colors={["entry", "service", "integration", "data", "support"]} />
       </ReactFlow>
       </div>
     </div>

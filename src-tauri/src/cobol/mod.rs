@@ -907,6 +907,8 @@ fn extract_procedure_callables(
             sql_tables,
             conditions,
             sql_queries,
+            return_sites: None,
+                control_flow: None,
         });
     }
 

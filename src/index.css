@@ -41,6 +41,28 @@
   --c-rose: #f0768a;
   --c-teal: #42c3cf;
   --c-orange: #f2905a;
+  --diagram-surface-strength: 6%;
+  --diagram-border-strength: 28%;
+  --diagram-glyph-strength: 10%;
+  --diagram-class: #8caed5;
+  --diagram-interface: #b6c294;
+  --diagram-method: #c398b5;
+  --diagram-object: #8cbeaf;
+  --diagram-enum: #ad9bd7;
+  --diagram-field: #bfae9e;
+  --diagram-annotation: #b2bbd0;
+  --diagram-program: #c9a598;
+  --diagram-copybook: #d0c197;
+  --diagram-page: #98b4a4;
+  --diagram-entry: #8bbfd2;
+  --diagram-decision: #d1b280;
+  --diagram-failure: #e28383;
+  --diagram-exit: #92bd9d;
+  --diagram-service: #9ca9d5;
+  --diagram-integration: #d8a786;
+  --diagram-data: #82b2b9;
+  --diagram-support: #a5acba;
+  --diagram-link: #8793a6;
   --c-orchid: #d27be0;
 
   --shadow-island: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px rgba(0, 0, 0, 0.28);
@@ -79,6 +101,25 @@
   --c-rose: #d94862;
   --c-teal: #1f9aa8;
   --c-orange: #de6d2c;
+  --diagram-class: #3d5e86;
+  --diagram-interface: #546337;
+  --diagram-method: #754961;
+  --diagram-object: #376b5e;
+  --diagram-enum: #625185;
+  --diagram-field: #735c49;
+  --diagram-annotation: #525d76;
+  --diagram-program: #815649;
+  --diagram-copybook: #6b592e;
+  --diagram-page: #396251;
+  --diagram-entry: #376779;
+  --diagram-decision: #775a2d;
+  --diagram-failure: #9b3937;
+  --diagram-exit: #3b6546;
+  --diagram-service: #4f5d89;
+  --diagram-integration: #845231;
+  --diagram-data: #3b636b;
+  --diagram-support: #515b6c;
+  --diagram-link: #697587;
   --c-orchid: #b04fc0;
 
   --shadow-island: 0 1px 0 rgba(255, 255, 255, 0.7) inset, 0 6px 18px rgba(30, 45, 80, 0.1);
@@ -418,6 +459,55 @@
 .workspace-tree .row { min-height: 30px; }
 .workspace-explorer { max-width: 26vw; }
 .flow-diagram .react-flow__viewport-portal { z-index: 26; pointer-events: none; }
+.diagram-legend {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 30;
+}
+.diagram-legend > summary {
+  width: fit-content;
+  margin-left: auto;
+  background: var(--island-solid);
+  list-style: none;
+  cursor: pointer;
+}
+.diagram-legend > summary::-webkit-details-marker { display: none; }
+.diagram-legend:not([open]) > ul { display: none; }
+.diagram-legend > ul {
+  display: grid;
+  gap: 7px;
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  max-height: min(48vh, 320px);
+  overflow: auto;
+  list-style: none;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--island-solid);
+  box-shadow: var(--shadow-island);
+}
+.diagram-legend li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 12px;
+}
+.flow-node-disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  border-radius: 5px;
+  color: var(--ink-2);
+  cursor: pointer;
+  font: 500 11px/1.35 var(--font-sans);
+  list-style: none;
+}
+.flow-node-disclosure > summary::-webkit-details-marker { display: none; }
+.flow-node-disclosure > summary:hover { background: var(--raised); }
+.flow-node-disclosure[open] > summary > svg { transform: rotate(90deg); }
 header .btn:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--select); color: var(--ink); }
 @media (max-width: 680px) {
   .workspace-explorer { position: absolute; z-index: 20; inset: 0 auto 0 0; max-width: min(86vw, 340px); box-shadow: var(--shadow-pop); }

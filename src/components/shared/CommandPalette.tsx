@@ -273,7 +273,7 @@ export function CommandPalette() {
                 ) : item.boundaryKind ? (
                   <BoundaryIcon kind={item.boundaryKind} size={17} />
                 ) : item.kindIcon ? (
-                  <SymbolIcon kind={item.kindIcon} size={17} />
+                  <SymbolIcon kind={item.kindIcon} stereotype={item.stereotype} size={17} />
                 ) : null}
 
                 <div className="min-w-0 flex-1">

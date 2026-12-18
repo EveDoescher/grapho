@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { AlertCircle, CheckCircle2, Copy, Wand2 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { indexSymbols, resolveType, type SymbolIndex } from "../../lib/flowModel";
@@ -372,6 +372,7 @@ export function PayloadStudioPanel({
   symbol: SymbolRecord;
   defaultFormat?: PayloadFormat;
 }) {
+  const editorId = useId();
   const snapshot = useWorkspaceStore((s) => s.activeSnapshot);
   const idx = useMemo(
     () => (snapshot ? indexSymbols(snapshot) : null),
@@ -473,9 +474,9 @@ export function PayloadStudioPanel({
 
       <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-3">
         {pendingExample !== null && <div role="alert" className="rounded-lg border border-line-strong bg-island-2 p-3 text-[12px] text-ink"><p className="m-0">Gerar outro exemplo substituirá suas alterações em {format.toUpperCase()}.</p><div className="mt-2 flex gap-2"><button type="button" className="btn" onClick={() => replaceExample(pendingExample)}>Substituir dados</button><button type="button" className="btn btn-ghost" onClick={() => setPendingExample(null)}>Manter edição</button></div></div>}
-        <label htmlFor={`test-data-${symbol.id}`} className="text-[12px] font-semibold text-ink">Editar dados · {format.toUpperCase()}</label>
+        <label htmlFor={editorId} className="text-[12px] font-semibold text-ink">Editar dados · {format.toUpperCase()}</label>
         <textarea
-          id={`test-data-${symbol.id}`}
+          id={editorId}
           aria-label={`Payload ${format.toUpperCase()}`}
           value={text}
           onChange={(e) => {

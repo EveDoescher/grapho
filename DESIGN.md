@@ -21,22 +21,35 @@ Two themes via `data-theme="dark|light"` on `<html>`, persisted in `localStorage
 | `--ink` / `--ink-2` / `--ink-3` | `#e9ebf0` / `#a6acb9` / `#757c8b` | `#1a2030` / `#4b5468` / `#7b8497` | Primary, secondary, tertiary text |
 | `--accent` | `#4f8cff` | `#2f6df0` | Primary action, focus, current selection only |
 
-### Semantic hues
+### Diagram colors
 
-Eight hues, each with a dark and a deeper light value: `sky`, `jade`, `violet`, `amber`, `rose`, `teal`, `orange`, `orchid` (`--c-*`). Tinted fills use `color-mix(in srgb, var(--c-x) 14-20%, transparent)` with a 35-50% border of the same hue.
+Diagram color tokens live in both theme blocks in `src/index.css`. The registry in `src/lib/palette.ts` maps concepts and symbols to those tokens. For canvas edges that require a concrete color, use `readDiagramColor`. Use `diagramColor` for CSS styles.
 
-| Meaning | Hue |
-|---|---|
-| Class / SOAP / architecture | sky |
-| Interface / REST / execution flow / success | jade |
-| Enum / service / class diagram | violet |
-| Method / projects / source code | amber |
-| Field | orchid |
-| CICS / mainframe | orange |
-| Database / SQL | teal |
-| Error / fault | rose |
+| Token | Meaning | Visual cue |
+|---|---|---|
+| `--diagram-class` | Class | C |
+| `--diagram-interface` | Interface | I |
+| `--diagram-method` | Method or call | m |
+| `--diagram-object` | Data object, DTO, or record | O / R |
+| `--diagram-field` | Field | f |
+| `--diagram-enum` | Enum and its connection | E |
+| `--diagram-annotation` | Annotation | @ |
+| `--diagram-program` | Program | P |
+| `--diagram-copybook` | Copybook | B |
+| `--diagram-page` | Web page | W |
+| `--diagram-entry` | System entry or incoming request | Entry arrow, cyan |
+| `--diagram-decision` | Decision | Split arrow, amber |
+| `--diagram-failure` | Failure or exception | Alert icon, red |
+| `--diagram-exit` | Normal return or outgoing response | Check icon, green |
+| `--diagram-service` | Service layer | Controls icon |
+| `--diagram-integration` | External integration | Network icon |
+| `--diagram-data` | Data access | Database icon |
+| `--diagram-support` | Support layer | Layers icon |
+| `--diagram-link` | General connection | Neutral arrow |
 
-User-chosen Environment colors: violet, sky, jade, amber, rose, teal, orange.
+Diagram surfaces stay neutral. Muted colors are carried by glyphs, labels, and connectors. Shared surface, border, and glyph tint strengths keep the accent treatment consistent in both themes. Card accents identify the card's main concept. A method card can contain a class glyph in the class color. A layer can contain symbols with their own colors. Branches use `Sim` and `Não` labels. An uncertain call uses the `Destino candidato` label and a dashed connection. The collapsible legend lists the meanings in each canvas.
+
+Environment colors remain user-chosen identity colors. Shell actions and focus use the existing interface theme.
 
 ## Typography
 
@@ -62,7 +75,7 @@ Islands separated by 6px over the bed: top bar 46px, tool rail 50px (21px icons)
   - Java current (`>= 21`, e.g., 21 and 25 share the same unified modern sapphire/cyan OpenJDK-styled official Java vector emblem + exact version badge).
   - Unversioned projects show the official neutral vector emblem without fabricating a version number.
 - `TechBadge` & `TechIconOnly`: official brand vector SVGs for `spring-boot`, `spring-classic`, `maven`, `gradle`, `docker`, `postgresql`, `oracle`, `hibernate`, `soap` (XML/WSDL), `rest` (OpenAPI), `javaee`/`jakartaee`, plus clean semantic badges for `db2` and `cics`.
-- `SymbolIcon`: IntelliJ-style disc with letter (C, I, E, m, f).
+- `SymbolIcon`: IntelliJ-style disc with letter (C, I, E, O, R, m, f).
 - `EnvTile` + `ENV_ICONS`: user-chosen environment identity (color + icon).
 - `RoleBadge`, `BoundaryIcon`: REST, SOAP, Service, CICS, DB, Payload, Error.
 - `Illustrations.tsx`: sober geometric empty and creation art built from tokens.

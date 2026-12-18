@@ -250,6 +250,7 @@ export interface FieldNode {
   enumDeclaredValues?: string[];
   enumSymbol?: SymbolRecord;
   enumLookup?: string | null;
+  enumEvidence?: "type" | "conversion" | "name";
 }
 
 function splitEnumArgs(raw: string) {
@@ -395,12 +396,20 @@ export function buildFieldTree(
   const nextSeen = new Set(seen).add(sym.id);
   return sym.fields.map((f) => {
     const child = resolveType(idx, f.fieldType, sym);
+    const enumSymbol = enumSymbolForField(idx, sym, f);
+    const enumLookup = enumSymbol ? enumLookupField(idx, sym, f.name) : null;
+    const conversion = enumSymbol && enumLinks(idx).get(`${sym.id}#${f.name}`);
     return {
       name: f.name,
       type: f.fieldType,
       required: f.required,
       maxLength: f.maxLength,
-      ...((e) => e ? ((via) => ({ enumDeclaredValues: enumValues(e, via), enumSymbol: e, enumLookup: via }))(enumLookupField(idx, sym, f.name)) : {})(enumSymbolForField(idx, sym, f)),
+      ...(enumSymbol && {
+        enumDeclaredValues: enumValues(enumSymbol, enumLookup),
+        enumSymbol,
+        enumLookup,
+        enumEvidence: child === enumSymbol ? "type" : conversion && conversion.length === 1 ? "conversion" : "name",
+      }),
       children: child && child.kind !== "Enum" ? buildFieldTree(idx, child, depth - 1, nextSeen) : [],
     };
   });
@@ -659,12 +668,12 @@ export function buildSequence(
 
 export type LayerKey = "entry" | "service" | "integration" | "data" | "support";
 
-export const LAYERS: { key: LayerKey; label: string; color: string; hint: string }[] = [
-  { key: "entry", label: "Entrada", color: "jade", hint: "REST e SOAP" },
-  { key: "service", label: "Servico", color: "violet", hint: "Regras e orquestracao" },
-  { key: "integration", label: "Integracao", color: "orange", hint: "Mainframe e sistemas externos" },
-  { key: "data", label: "Dados", color: "teal", hint: "Acesso a banco" },
-  { key: "support", label: "Apoio", color: "sky", hint: "Modelos, erros e utilitarios" },
+export const LAYERS: { key: LayerKey; label: string; hint: string }[] = [
+  { key: "entry", label: "Entrada", hint: "REST e SOAP" },
+  { key: "service", label: "Serviço", hint: "Regras e orquestração" },
+  { key: "integration", label: "Integração", hint: "Mainframe e sistemas externos" },
+  { key: "data", label: "Dados", hint: "Acesso a banco" },
+  { key: "support", label: "Apoio", hint: "Modelos, erros e utilitários" },
 ];
 
 export function layerOf(stereotype: Stereotype): LayerKey {
@@ -790,11 +799,227 @@ export interface FlowTreeNode {
   children: FlowTreeNode[];
   condition?: string | null;
   arguments?: string[];
+  callSite?: MethodSummary["calls"][number];
   unresolvedCalls: MethodSummary["calls"];
   limited: boolean;
 }
 
-import type { ThrownExceptionSite } from "../types/grapho";
+type FlowCall = MethodSummary["calls"][number];
+type FlowCondition = NonNullable<MethodSummary["conditions"]>[number];
+type FlowReturn = NonNullable<MethodSummary["returnSites"]>[number];
+
+export type FlowMethodEvent =
+  | { kind: "condition"; line: number; condition: FlowCondition }
+  | { kind: "call"; line: number; call: FlowCall; targets: FlowTreeNode[]; unresolved: boolean }
+  | { kind: "sql"; line: number; text: string }
+  | { kind: "throw"; line: number; exception: ThrownExceptionSite }
+  | { kind: "return"; line: number; outcome: FlowReturn };
+
+export const isDeclaredThrow = (site: ThrownExceptionSite) => site.condition === "declarada na assinatura throws";
+
+export function flowMethodEvents(node: FlowTreeNode): FlowMethodEvent[] {
+  const method = node.method;
+  if (!method) return [];
+  const targetsByCall = new Map<FlowCall, FlowTreeNode[]>();
+  for (const child of node.children) {
+    if (!child.callSite) continue;
+    const targets = targetsByCall.get(child.callSite) ?? [];
+    targets.push(child);
+    targetsByCall.set(child.callSite, targets);
+  }
+  const unresolved = new Set(node.unresolvedCalls);
+  const events: FlowMethodEvent[] = [
+    ...(method.conditions ?? []).map(condition => ({ kind: "condition" as const, line: condition.line, condition })),
+    ...method.calls.map(call => ({ kind: "call" as const, line: call.line, call, targets: targetsByCall.get(call) ?? [], unresolved: unresolved.has(call) })),
+    ...(method.sqlQueries ?? []).map(query => ({ kind: "sql" as const, line: query.line, text: query.text })),
+    ...node.throws.filter(exception => !isDeclaredThrow(exception)).map(exception => ({ kind: "throw" as const, line: exception.line, exception })),
+    ...(method.returnSites ?? []).map(outcome => ({ kind: "return" as const, line: outcome.line, outcome })),
+  ];
+  return events.sort((a, b) => a.line - b.line);
+}
+
+export function flowCallText(call: FlowCall) {
+  const receiver = call.qualifier ?? "";
+  if (call.callKind === "method_ref") return `${receiver || "this"}::${call.methodName}`;
+  const target = call.callKind === "constructor" ? `new ${receiver || call.methodName}`
+    : receiver ? `${receiver}.${call.methodName}` : call.methodName;
+  return `${target}(${call.arguments?.join(", ") ?? "…"})`;
+}
+
+import type { FlowInstruction, ThrownExceptionSite } from "../types/grapho";
+
+type DecisionInstruction = Extract<FlowInstruction, { kind: "decision" }>;
+
+function indexedGuardPath(conditions: FlowCondition[], line: number, guard: string) {
+  const path: { condition: string; line: number; yes: boolean }[] = [];
+  const candidates = conditions.filter(item => item.kind === "if_statement" && item.line <= line).reverse();
+  let remaining = guard;
+  let latestLine = line;
+  while (remaining) {
+    const candidatesAtLevel = candidates.filter(item => item.line <= latestLine);
+    const branches = candidatesAtLevel.flatMap(item => [
+      { item, yes: true, text: item.text },
+      { item, yes: false, text: `!(${item.text})` },
+    ]);
+    const match = branches.find(branch => remaining === branch.text
+      || (remaining.startsWith("(") && remaining.endsWith(`) && (${branch.text})`)));
+    if (!match) {
+      path.push({ condition: remaining, line, yes: true });
+      break;
+    }
+    path.push({ condition: match.item.text, line: match.item.line, yes: match.yes });
+    latestLine = match.item.line;
+    remaining = remaining === match.text ? "" : remaining.slice(1, -`) && (${match.text})`.length);
+  }
+  return path.reverse();
+}
+
+/** Old indexes record guards on events, without a statement tree. Preserve that provenance. */
+export function methodControlFlow(node: FlowTreeNode): FlowInstruction[] {
+  const method = node.method;
+  if (!method) return [];
+  if (method.controlFlow) return method.controlFlow;
+  const instructions: FlowInstruction[] = [];
+  const decisions = new WeakMap<FlowInstruction[], Map<string, DecisionInstruction>>();
+  const callIndexes = new Map(method.calls.map((call, index) => [call, index]));
+  const throwIndexes = new Map(method.throws.map((site, index) => [site, index]));
+  const returnIndexes = new Map(method.returnSites?.map((site, index) => [site, index]));
+  for (const event of flowMethodEvents(node)) {
+    let instruction: FlowInstruction;
+    let guard: string | null | undefined;
+    switch (event.kind) {
+      case "call":
+        instruction = { kind: "call", index: callIndexes.get(event.call)! };
+        guard = event.call.condition;
+        break;
+      case "throw":
+        instruction = { kind: "throw", index: throwIndexes.get(event.exception)! };
+        guard = event.exception.condition;
+        break;
+      case "return":
+        instruction = { kind: "return", index: returnIndexes.get(event.outcome)! };
+        guard = event.outcome.condition;
+        break;
+      default:
+        continue;
+    }
+    let container = instructions;
+    for (const item of guard ? indexedGuardPath(method.conditions ?? [], event.line, guard) : []) {
+      const known = decisions.get(container) ?? new Map<string, DecisionInstruction>();
+      decisions.set(container, known);
+      const key = JSON.stringify([item.line, item.condition]);
+      let decision = known.get(key);
+      if (!decision) {
+        decision = { kind: "decision", condition: item.condition, line: item.line, whenTrue: [], whenFalse: [] };
+        container.push(decision);
+        known.set(key, decision);
+      }
+      container = item.yes ? decision.whenTrue : decision.whenFalse;
+    }
+    container.push(instruction);
+  }
+  return instructions;
+}
+
+/** Keep calls that represent behavior across application methods. Source details retain every call. */
+export function visibleControlFlow(node: FlowTreeNode, index: SymbolIndex | null = null): FlowInstruction[] {
+  const method = node.method;
+  if (!method) return [];
+  const destinations = new Map<FlowCall, FlowTreeNode[]>();
+  for (const child of node.children) {
+    if (!child.callSite) continue;
+    const targets = destinations.get(child.callSite) ?? [];
+    targets.push(child);
+    destinations.set(child.callSite, targets);
+  }
+  const keepCall = (call: FlowCall) => {
+    if (call.isNoise || call.callKind === "method_ref" || call.callKind === "constructor") return false;
+    const targets = destinations.get(call) ?? [];
+    if (!call.methodName) return false;
+    if (method.conditions?.some(fact => fact.line === call.line && fact.text.includes(flowCallText(call)))) return false;
+    const receiver = index && call.qualifier && node.symbol.fields.find(field => field.name === call.qualifier);
+    const declared = index && receiver ? resolveType(index, receiver.fieldType, node.symbol) : null;
+    const repository = (symbol: SymbolRecord) => /(?:Repository|Dao)$/i.test(symbol.name);
+    if (declared && repository(declared)) return true;
+    if (/^(?:get|set|is|has)[A-Z]|^(?:equals|hashCode|toString)$/.test(call.methodName)) {
+      return targets.some(target => repository(target.symbol));
+    }
+    if (declared && layerOf(declared.stereotype) === "data") return true;
+    return targets.some(target => {
+      const layer = layerOf(target.symbol.stereotype);
+      if (layer === "data" || layer === "integration") return true;
+      return target.symbol.kind !== "Enum" && (!!target.method || layer === "service");
+    });
+  };
+  const compact = (instructions: FlowInstruction[]): FlowInstruction[] => instructions.flatMap<FlowInstruction>(instruction => {
+    if (instruction.kind === "call") {
+      const call = method.calls[instruction.index];
+      return call && keepCall(call) ? [instruction] : [];
+    }
+    if (instruction.kind !== "decision") return [instruction];
+    const whenTrue = compact(instruction.whenTrue);
+    const whenFalse = compact(instruction.whenFalse);
+    if (![...whenTrue, ...whenFalse].some(step => step.kind !== "inspect")) return [];
+    const bareNegation = /^\(?\s*!\s*([A-Za-z_$][\w$]*)\s*\)?$/.exec(instruction.condition);
+    return [bareNegation
+      ? { ...instruction, condition: bareNegation[1], whenTrue: whenFalse, whenFalse: whenTrue }
+      : { ...instruction, whenTrue, whenFalse }];
+  });
+  return compact(methodControlFlow(node));
+}
+
+type FlowBranch = "yes" | "no";
+type ControlNode = { id: string; instruction: FlowInstruction };
+type ControlTail = { id: string; branch?: FlowBranch; label?: FlowBranch; uncertain?: boolean };
+type ControlEdge = { source: string; target: string; branch?: FlowBranch; label?: FlowBranch; uncertain?: boolean };
+
+export function connectControlFlow(entry: string, instructions: FlowInstruction[], legacy = false) {
+  const nodes: ControlNode[] = [];
+  const edges: ControlEdge[] = [];
+  const returns: { index: number; from: ControlTail[] }[] = [];
+  const addNode = (instruction: ControlNode["instruction"], from: ControlTail[]) => {
+    const id = `${entry}::control::${nodes.length}`;
+    nodes.push({ id, instruction });
+    edges.push(...from.map(tail => ({
+      source: tail.id, target: id, branch: tail.branch, label: tail.label,
+      uncertain: tail.uncertain || legacy,
+    })));
+    return id;
+  };
+  const walk = (steps: FlowInstruction[], start: ControlTail[], branch?: FlowBranch): ControlTail[] => {
+    let next = start;
+    for (const instruction of steps) {
+      if (!next.length) break;
+      if (instruction.kind === "inspect") {
+        next = next.map(tail => ({ ...tail, uncertain: true }));
+        continue;
+      }
+      if (instruction.kind === "return") {
+        returns.push({ index: instruction.index, from: next });
+        next = [];
+        break;
+      }
+      const id = addNode(instruction, next);
+      switch (instruction.kind) {
+        case "decision":
+          next = [
+            ...walk(instruction.whenTrue, [{ id, branch: "yes", label: "yes" }], "yes"),
+            ...walk(instruction.whenFalse, [{ id, branch: "no", label: "no" }], "no"),
+          ];
+          if (next.length === 1) next[0].branch = branch ?? next[0].branch;
+          break;
+        case "throw":
+          next = [];
+          break;
+        default:
+          next = [{ id, branch }];
+      }
+    }
+    return next;
+  };
+  const continues = walk(instructions, [{ id: entry }]);
+  return { nodes, edges, returns, continues };
+}
 
 export function buildFlowTree(
   snapshot: EnvironmentSnapshot,
@@ -878,6 +1103,7 @@ export function buildFlowTree(
       unresolvedCalls,
       condition: callSite?.condition,
       arguments: callSite?.arguments,
+      callSite,
       limited,
     };
   };

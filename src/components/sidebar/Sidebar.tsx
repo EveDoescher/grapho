@@ -1,3 +1,4 @@
+import { diagramColor, type DiagramColor } from "../../lib/palette";
 import { useMemo, useState } from "react";
 import {
   ChevronDown,
@@ -123,7 +124,7 @@ export function Sidebar({ width }: { width: number }) {
       { key: "classes", label: "Classes", color: "sky", items: scopedSymbols.filter(symbol => symbol.kind !== "Interface") },
       { key: "interfaces", label: "Interfaces", color: "jade", items: scopedSymbols.filter(symbol => symbol.kind === "Interface") },
     ];
-    if (activeTab === "layers") return LAYERS.filter(layer => showSupportLayer || layer.key !== "support").map(layer => ({ key: layer.key, label: layer.label, color: layer.color, items: scopedSymbols.filter(symbol => layerOf(symbol.stereotype) === layer.key) })).filter(group => group.items.length > 0);
+    if (activeTab === "layers") return LAYERS.filter(layer => showSupportLayer || layer.key !== "support").map(layer => ({ key: layer.key, label: layer.label, color: layer.key, items: scopedSymbols.filter(symbol => layerOf(symbol.stereotype) === layer.key) })).filter(group => group.items.length > 0);
     return groups.filter((g) => g.items.length > 0);
   }, [scopedSymbols, activeTab, showSupportLayer]);
 
@@ -171,7 +172,7 @@ export function Sidebar({ width }: { width: number }) {
             ? focusSymbolInTab(sym.id, activeTab, null, false)
             : openSource(sym.id)}
         >
-          <SymbolIcon kind={sym.kind} size={16} />
+          <SymbolIcon kind={sym.kind} stereotype={sym.stereotype} size={16} />
           <span className="truncate text-[12px] font-medium text-ink">{sym.name}</span>
         </button>
 
@@ -448,7 +449,7 @@ export function Sidebar({ width }: { width: number }) {
                       )}
                       <span
                         className="h-2 w-2 rounded-full"
-                        style={{ background: `var(--c-${grp.color})` }}
+                        style={{ background: activeTab === "layers" ? diagramColor(grp.color as DiagramColor) : `var(--c-${grp.color})` }}
                       />
                       <span className="text-[11.5px] font-semibold text-ink">
                         {grp.label}

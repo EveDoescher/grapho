@@ -30,7 +30,9 @@ import {
   indexSymbols,
   layerOf,
 } from "../../lib/flowModel";
-import { readCssVar, readThemeColor } from "../../lib/palette";
+import { diagramColor, readCssVar, readDiagramColor, type DiagramColor } from "../../lib/palette";
+import { DiagramIcon } from "../icons/DiagramIcon";
+import { DiagramLegend } from "../shared/DiagramLegend";
 import { LanguageIcon } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
 import type { ProjectRecord, SymbolRecord } from "../../types/grapho";
@@ -42,7 +44,7 @@ import type { ProjectRecord, SymbolRecord } from "../../types/grapho";
 interface SwimlaneNodeData extends Record<string, unknown> {
   label: string;
   hint: string;
-  accent: string;
+  accent: DiagramColor;
   count: number;
   displayedCount: number;
   width: number;
@@ -52,30 +54,30 @@ interface SwimlaneNodeData extends Record<string, unknown> {
 const LayerSwimlaneNode = memo(function LayerSwimlaneNode({
   data,
 }: NodeProps<Node<SwimlaneNodeData, "layerSwimlane">>) {
-  const c = `var(--c-${data.accent})`;
+  const c = diagramColor(data.accent);
   return (
     <div
       className="pointer-events-none rounded-2xl select-none"
       style={{
         width: data.width,
         height: data.height,
-        background: `linear-gradient(180deg, color-mix(in srgb, ${c} 9%, transparent), color-mix(in srgb, ${c} 3%, transparent))`,
-        border: `1.5px dashed color-mix(in srgb, ${c} 34%, var(--line-strong))`,
+        background: `color-mix(in srgb, ${c} 3%, transparent)`,
+        border: `1.5px dashed color-mix(in srgb, ${c} var(--diagram-border-strength), var(--line-strong))`,
       }}
     >
       <div
         className="flex items-center justify-between rounded-t-2xl px-4 py-3"
         style={{
-          background: `color-mix(in srgb, ${c} 14%, var(--island-solid))`,
+          background: `color-mix(in srgb, ${c} var(--diagram-surface-strength), var(--island-solid))`,
           borderBottom: "1px solid var(--line)",
         }}
       >
         <div>
           <div
-            className="font-mono text-[12px] font-bold uppercase tracking-wider"
+            className="flex items-center gap-1.5 font-mono text-[12px] font-bold uppercase tracking-wider"
             style={{ color: c }}
           >
-            {data.label}
+            <DiagramIcon role={data.accent} size={14} /> {data.label}
           </div>
           <div className="text-[10.5px] text-ink-2">{data.hint}</div>
         </div>
@@ -89,7 +91,7 @@ interface LayerSymbolNodeData extends Record<string, unknown> {
   symbol: SymbolRecord;
   language: string;
   languageVersion: string | null;
-  accent: string;
+  accent: DiagramColor;
   selected: boolean;
   callerCount?: number;
   depCount?: number;
@@ -101,15 +103,11 @@ const LayerSymbolNode = memo(function LayerSymbolNode({
   data,
 }: NodeProps<Node<LayerSymbolNodeData, "layerSymbol">>) {
   const { symbol } = data;
-  const c = `var(--c-${data.accent})`;
+  const c = diagramColor(data.accent);
 
   const borderColor = data.selected
     ? "var(--accent)"
-    : data.callerCount !== undefined
-    ? "var(--c-jade)"
-    : data.depCount !== undefined
-    ? "var(--c-sky)"
-    : `color-mix(in srgb, ${c} 38%, var(--line-strong))`;
+    : `color-mix(in srgb, ${c} var(--diagram-border-strength), var(--line-strong))`;
 
   return (
     <div
@@ -130,7 +128,7 @@ const LayerSymbolNode = memo(function LayerSymbolNode({
 
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-start gap-2">
-          <SymbolIcon kind={symbol.kind} size={18} />
+          <SymbolIcon kind={symbol.kind} stereotype={symbol.stereotype} size={18} />
           <div className="min-w-0">
             <div className="break-words text-[12.5px] font-semibold leading-snug text-ink">
               {symbol.name}
@@ -154,7 +152,7 @@ const LayerSymbolNode = memo(function LayerSymbolNode({
               data.onOpenFlow();
             }}
           >
-            <GitFork size={12} style={{ color: "var(--c-jade)" }} />
+            <GitFork size={12} style={{ color: "var(--diagram-link)" }} />
           </button>
           <button
             type="button"
@@ -166,7 +164,7 @@ const LayerSymbolNode = memo(function LayerSymbolNode({
               data.onOpenClass();
             }}
           >
-            <Orbit size={12} style={{ color: "var(--c-orchid)" }} />
+            <Orbit size={12} style={{ color: "var(--ink-2)" }} />
           </button>
         </div>}
       </div>
@@ -188,8 +186,8 @@ const LayerSymbolNode = memo(function LayerSymbolNode({
             <span
               className="rounded px-1.5 py-0.5 font-semibold"
               style={{
-                color: "var(--c-jade)",
-                background: "color-mix(in srgb, var(--c-jade) 15%, transparent)",
+                color: "var(--diagram-link)",
+                background: "color-mix(in srgb, var(--diagram-link) 15%, transparent)",
               }}
             >
               chama ({data.callerCount})
@@ -199,8 +197,8 @@ const LayerSymbolNode = memo(function LayerSymbolNode({
             <span
               className="rounded px-1.5 py-0.5 font-semibold"
               style={{
-                color: "var(--c-sky)",
-                background: "color-mix(in srgb, var(--c-sky) 15%, transparent)",
+                color: "var(--diagram-link)",
+                background: "color-mix(in srgb, var(--diagram-link) 15%, transparent)",
               }}
             >
               usado ({data.depCount})
@@ -348,7 +346,7 @@ function LayersCanvasInner({
         data: {
           label: layer.label,
           hint: layer.hint,
-          accent: layer.color,
+          accent: layer.key,
           count: totalsByLayer.get(layer.key) ?? 0,
           displayedCount: list.length,
           width: LANE_WIDTH,
@@ -376,7 +374,7 @@ function LayersCanvasInner({
             symbol: sym,
             language: proj?.primaryLanguage ?? "java",
             languageVersion: proj?.languageVersion ?? null,
-            accent: layer.color,
+            accent: layer.key,
             selected: isSelected,
             callerCount: caller?.count,
             depCount: dep?.count,
@@ -394,8 +392,7 @@ function LayersCanvasInner({
       });
     });
 
-    const jade = readThemeColor("jade", "#43c59a");
-    const sky = readThemeColor("sky", "#5aa7ff");
+    const linkColor = readDiagramColor("link");
     const islandSolid = readCssVar("island-solid", "#1e2128");
     const ink = readCssVar("ink", "#e9ebf0");
     const lineStrong = readCssVar("line-strong", "rgba(255,255,255,0.18)");
@@ -411,7 +408,7 @@ function LayersCanvasInner({
           type: "smoothstep",
           label: `chama (${meta.count})`,
           style: {
-            stroke: jade,
+            stroke: linkColor,
             strokeWidth: 2.3,
             strokeDasharray: meta.confirmed ? undefined : "5 4",
           },
@@ -430,7 +427,7 @@ function LayersCanvasInner({
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
-            color: jade,
+            color: linkColor,
             width: 16,
             height: 16,
           },
@@ -445,7 +442,7 @@ function LayersCanvasInner({
           type: "smoothstep",
           label: `consome (${meta.count})`,
           style: {
-            stroke: sky,
+            stroke: linkColor,
             strokeWidth: 2.3,
             strokeDasharray: meta.confirmed ? undefined : "5 4",
           },
@@ -464,7 +461,7 @@ function LayersCanvasInner({
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
-            color: sky,
+            color: linkColor,
             width: 16,
             height: 16,
           },
@@ -485,13 +482,13 @@ function LayersCanvasInner({
           target: e.targetId,
           type: "smoothstep",
           style: {
-            stroke: sky,
+            stroke: linkColor,
             strokeWidth: 1.4,
             opacity: 0.45,
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
-            color: sky,
+            color: linkColor,
             width: 13,
             height: 13,
           },
@@ -562,7 +559,7 @@ function LayersCanvasInner({
           nodeColor={(n) => {
             if (n.type === "layerSwimlane") return "transparent";
             const d = n.data as LayerSymbolNodeData;
-            return readThemeColor(d.accent, "#5aa7ff");
+            return readDiagramColor(d.accent);
           }}
           maskColor="rgba(10, 13, 18, 0.55)"
           style={{
@@ -571,6 +568,7 @@ function LayersCanvasInner({
             borderRadius: 12,
           }}
         />
+        <DiagramLegend colors={["entry", "service", "integration", "data", "support", "class", "interface", "object", "enum"]} />
       </ReactFlow>
     </div>
   );
@@ -602,7 +600,7 @@ export function LayersView() {
     <div className="flex h-full flex-col overflow-hidden">
       <div className="view-header">
         <div className="flex items-center gap-2.5">
-          <Layers size={16} style={{ color: "var(--c-violet)" }} />
+          <Layers size={16} style={{ color: "var(--ink-2)" }} />
           <div>
             <h1 className="view-title">Estruturas por camada</h1>
             <p className="view-description">

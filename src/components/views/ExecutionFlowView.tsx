@@ -25,109 +25,98 @@ import {
 } from "@xyflow/react";
 import ELK from "elkjs/lib/elk.bundled.js";
 import {
-  AlertTriangle,
   ArrowDownUp,
   ArrowLeftRight,
-  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   Code2,
-  Cpu,
-  Database,
-  FileJson2,
   GitFork,
   Maximize2,
   RotateCcw,
   Search,
-  Split,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import {
   buildFlowTree,
   buildFieldTree,
+  connectControlFlow,
   enumEntries,
   type EnumEntry,
   fieldsWithNestedEnums,
+  flowCallText,
+  flowMethodEvents,
+  isDeclaredThrow,
   enumValuesForType,
   indexSymbols,
-  layerOf,
   listEntryPoints,
+  visibleControlFlow,
   parseParam,
   resolveType,
-  simpleType,
   type EntryPoint,
   type FieldNode,
   type FlowTreeNode,
 } from "../../lib/flowModel";
-import { readCssVar, readThemeColor } from "../../lib/palette";
+import { diagramColor, diagramSymbolColor, readCssVar, readDiagramColor } from "../../lib/palette";
 import { LanguageIcon, TechIconOnly } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
+import { DiagramIcon } from "../icons/DiagramIcon";
+import { DiagramLegend } from "../shared/DiagramLegend";
 import { useMeasuredSizes, withMeasuredSizes } from "../../lib/useMeasuredSizes";
 import { placeFlowEnum } from "../../lib/flowEnumPlacement";
-import type { ProjectRecord, SymbolRecord } from "../../types/grapho";
+import type { MethodSummary, ProjectRecord, SymbolRecord } from "../../types/grapho";
 
 const elk = new ELK();
+const FLOW_ENTRY_ID = "flow-entry-port";
+const FLOW_EXIT_ID = "flow-return-outcome";
 
 type FlowDirection = "RIGHT" | "DOWN";
-
-function verbAccent(verb?: string | null): string {
-  switch ((verb ?? "").toUpperCase()) {
-    case "POST":
-      return "jade";
-    case "GET":
-      return "sky";
-    case "PUT":
-    case "PATCH":
-      return "amber";
-    case "DELETE":
-      return "rose";
-    default:
-      return "sky";
-  }
-}
-
-function layerAccent(stereotype: string): string {
-  const l = layerOf(stereotype as never);
-  switch (l) {
-    case "entry":
-      return "jade";
-    case "service":
-      return "violet";
-    case "integration":
-      return "orange";
-    case "data":
-      return "teal";
-    default:
-      return "sky";
-  }
-}
 
 /* ============================================================================
    1. CUSTOM SPATIAL NODES FOR THE EXECUTION FLOWCHART CANVAS
    ============================================================================ */
 
-type FlowDataField = Pick<FieldNode, "name" | "type" | "required" | "enumDeclaredValues">;
-
-function previewFields(fields: FlowDataField[]) {
-  return [...fields].sort((a, b) => Number(!!b.enumDeclaredValues) - Number(!!a.enumDeclaredValues)).slice(0, 6);
-}
+type FlowDataField = Pick<FieldNode, "name" | "type" | "required" | "enumDeclaredValues" | "enumEvidence"> & {
+  children?: FlowDataField[];
+  source?: string;
+};
 
 function dataFieldsHeight(fields: FlowDataField[]) {
-  return previewFields(fields).length * 22
-    + (fields.length > previewFields(fields).length ? 18 : 0);
+  return Math.min(fields.length, 4) * 22 + (fields.length > 4 ? 24 : 0);
 }
 
-function FlowDataFields({ fields }: { fields: FlowDataField[] }) {
-  return <div className="space-y-1">
-    {previewFields(fields).map((field, index) => <div key={`${field.name}:${index}`} className="min-w-0 font-mono text-[10.5px]">
-      <div className="flex justify-between gap-2">
-        <span className="min-w-0 truncate text-ink" title={field.name}>{field.name}{field.required && <span className="text-[var(--c-orange)]"> *</span>}</span>
-        <span className="min-w-0 max-w-[50%] truncate text-ink-3" title={field.type}>{field.enumDeclaredValues && "Enum · "}{simpleType(field.type)}</span>
+function NodeDisclosure({ label, children }: { label: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <details className="flow-node-disclosure nodrag nopan min-w-0" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary onClick={event => event.stopPropagation()}>
+      <ChevronRight size={13} className="shrink-0" /> {label}
+    </summary>
+    {open && children}
+  </details>;
+}
+
+function FlowDataFields({ fields, preview = 4 }: { fields: FlowDataField[]; preview?: number }) {
+  const hiddenCount = fields.length - preview;
+  return <div className="divide-y divide-line">
+    {fields.slice(0, preview).map((field, index) => <div key={`${field.name}:${index}`} className="min-w-0 py-1 font-mono text-[11px] [overflow-wrap:anywhere]">
+      <div className="flex items-start justify-between gap-2">
+        <span className="min-w-0 text-ink">{field.name}{field.required && <span className="text-[var(--diagram-field)]" title="Obrigatório"> *</span>}
+          {field.source && <small className="block font-sans text-[10px] text-ink-2">{field.source}</small>}
+        </span>
+        <span className="min-w-0 max-w-[70%] shrink-0 text-right text-ink-2">{field.type}
+          {field.enumDeclaredValues && <small className="block font-sans text-[10px] text-[var(--diagram-enum)]">
+            {field.enumEvidence === "name" ? "Possível enum" : "Enum vinculado"}
+          </small>}
+        </span>
       </div>
+      {!!field.children?.length && <NodeDisclosure label={`${field.children.length} ${field.children.length === 1 ? "campo interno" : "campos internos"}`}>
+        <div className="border-l border-line pl-2"><FlowDataFields fields={field.children} /></div>
+      </NodeDisclosure>}
     </div>)}
-    {fields.length > previewFields(fields).length && <div className="text-[10px] text-ink-3">+{fields.length - previewFields(fields).length} campos</div>}
+    {hiddenCount > 0 && <NodeDisclosure label={`Mais ${hiddenCount} ${hiddenCount === 1 ? "campo" : "campos"}`}>
+      <FlowDataFields fields={fields.slice(preview)} preview={hiddenCount} />
+    </NodeDisclosure>}
   </div>;
 }
 
@@ -136,9 +125,9 @@ interface FlowEntryData extends Record<string, unknown> {
   protocol: "REST" | "SOAP" | "DIRECT";
   httpMethod: string | null;
   title: string;
+  dtoParam: string | null;
   dtoName: string | null;
   dtoFields: FlowDataField[];
-  dtoEnum?: string[];
   otherParams: FlowDataField[];
   direction: FlowDirection;
   active: boolean;
@@ -160,7 +149,7 @@ function EnumToggle({ ownerId, direction, behind, count }: {
     : (behind ? "-top-4 left-1/2 -translate-x-1/2" : "-bottom-4 left-1/2 -translate-x-1/2");
   return (
     <button type="button" className={`nodrag nopan absolute z-10 flex h-7 min-w-7 cursor-pointer items-center justify-center gap-0.5 rounded-full border px-1.5 text-[10px] font-bold ${place}`}
-      style={{ background: "var(--island-solid)", borderColor: "var(--c-violet)", color: "var(--c-violet)", boxShadow: "var(--shadow-island)" }}
+      style={{ background: "var(--island-solid)", borderColor: "var(--diagram-enum)", color: "var(--diagram-enum)", boxShadow: "var(--shadow-island)" }}
       aria-label={`${open ? "Recolher" : "Expandir"} ${count} ${count === 1 ? "enum" : "enums"}`} aria-expanded={open}
       onPointerDown={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); enums.toggle(ownerId); }}>
@@ -172,13 +161,7 @@ function EnumToggle({ ownerId, direction, behind, count }: {
 const FlowEntryNode = memo(function FlowEntryNode({
   id, data,
 }: NodeProps<Node<FlowEntryData, "flowEntry">>) {
-  const accent =
-    data.protocol === "REST"
-      ? verbAccent(data.httpMethod)
-      : data.protocol === "SOAP"
-      ? "sky"
-      : "amber";
-  const c = `var(--c-${accent})`;
+  const c = diagramColor("entry");
   const outPos = data.direction === "RIGHT" ? Position.Right : Position.Bottom;
 
   return (
@@ -186,16 +169,16 @@ const FlowEntryNode = memo(function FlowEntryNode({
       className="w-[310px] rounded-[20px] transition-shadow [overflow-wrap:anywhere]"
       style={{
         background: "var(--island-solid)",
-        border: `2px solid ${data.active ? c : `color-mix(in srgb, ${c} 52%, var(--line-strong))`}`,
+        border: `2px solid ${data.active ? c : `color-mix(in srgb, ${c} var(--diagram-border-strength), var(--line-strong))`}`,
         boxShadow: data.active
-          ? `0 0 0 4px color-mix(in srgb, ${c} 24%, transparent), var(--shadow-pop)`
+          ? "var(--shadow-pop)"
           : "var(--shadow-island)",
       }}
     >
       <div
         className="flex items-center justify-between gap-2 rounded-t-[18px] px-3.5 py-2.5"
         style={{
-          background: `linear-gradient(135deg, color-mix(in srgb, ${c} 20%, transparent), color-mix(in srgb, ${c} 7%, transparent))`,
+          background: `color-mix(in srgb, ${c} var(--diagram-surface-strength), var(--island-solid))`,
           borderBottom: "1px solid var(--line)",
         }}
       >
@@ -204,8 +187,8 @@ const FlowEntryNode = memo(function FlowEntryNode({
             <span
               className="rounded-md px-2 py-0.5 font-mono text-[10.5px] font-bold"
               style={{
-                background: c,
-                color: "#08121e",
+                background: `color-mix(in srgb, ${c} var(--diagram-glyph-strength), var(--island-solid))`,
+                color: c,
               }}
             >
               {data.httpMethod ?? "HTTP"}
@@ -218,8 +201,8 @@ const FlowEntryNode = memo(function FlowEntryNode({
           ) : (
             <span className="chip">Invocação</span>
           )}
-          <span className="font-mono text-[10.5px] font-semibold tracking-wide uppercase text-ink-2">
-            {data.protocol === "DIRECT" ? "Entrada · argumentos" : "Entrada · requisição"}
+          <span className="flex items-center gap-1.5 font-mono text-[10.5px] font-semibold tracking-wide uppercase text-ink-2">
+            <DiagramIcon role="entry" size={13} /> Início
           </span>
         </div>
       </div>
@@ -236,13 +219,14 @@ const FlowEntryNode = memo(function FlowEntryNode({
                 Corpo recebido
               </span>
               <span
-                className="font-mono text-[11px] font-semibold"
-                style={{ color: "var(--c-amber)" }}
+                className="flex items-center gap-1 font-mono text-[11px] font-semibold"
+                style={{ color: data.hasDtoSymbol ? diagramColor("object") : "var(--ink)" }}
               >
-                {data.dtoName}
+                {data.hasDtoSymbol && <DiagramIcon role="object" size={13} />}
+                {data.dtoParam ? `${data.dtoParam}: ${data.dtoName}` : data.dtoName}
               </span>
             </div>
-                        {data.dtoFields.length > 0 && <FlowDataFields fields={data.dtoFields} />}
+            {data.dtoFields.length > 0 && <FlowDataFields fields={data.dtoFields} />}
             {data.hasDtoSymbol && (
               <button
                 type="button"
@@ -252,7 +236,7 @@ const FlowEntryNode = memo(function FlowEntryNode({
                   data.onValidatePayload();
                 }}
               >
-                <FileJson2 size={12} style={{ color: "var(--c-amber)" }} />
+                <DiagramIcon role="object" size={13} />
                 Abrir dados de teste do contrato
               </button>
             )}
@@ -287,35 +271,79 @@ interface FlowOperationData extends Record<string, unknown> {
   languageVersion: string | null;
   methodName: string | null;
   signature: string;
+  callExpression?: string;
+  missingResult?: string;
+  argumentsPassed: { expression: string; parameter?: string; type?: string }[];
   returnType: string | null;
-  argHint?: string;
-  confirmed: boolean;
-  childCount: number;
+  tree: FlowTreeNode;
+  hasFlow: boolean;
   collapsed: boolean;
   direction: FlowDirection;
   active: boolean;
   onToggleCollapse: () => void;
   onOpenCode: () => void;
+  onOpenLine: (line: number) => void;
+}
+
+function SourceLine({ line, onOpen }: { line: number; onOpen: (line: number) => void }) {
+  return <button type="button" className="btn btn-ghost nodrag nopan shrink-0 !h-6 !px-1.5 !text-[10px]"
+    onClick={event => { event.stopPropagation(); onOpen(line); }}>
+    <Code2 size={12} /> Linha {line}
+  </button>;
+}
+
+function OperationEvents({ node, onOpenLine }: { node: FlowTreeNode; onOpenLine: (line: number) => void }) {
+  const events = useMemo(() => flowMethodEvents(node), [node]);
+  const [visible, setVisible] = useState(25);
+  const declarations = node.throws.filter(isDeclaredThrow);
+  if (!events.length && !declarations.length) return null;
+  return <NodeDisclosure label={events.length ? `Eventos no código (${events.length})` : "Exceções declaradas"}>
+    <div className="nowheel max-h-[290px] overflow-auto rounded-lg border border-line bg-field p-2">
+      {events.length > 0 && <p className="m-0 pb-1 text-[10.5px] text-ink-2">Ordem no código · análise estática</p>}
+      <ol className="m-0 list-none divide-y divide-line p-0">
+        {events.slice(0, visible).map((event, i) => {
+          const label = event.kind === "condition" ? (event.condition.kind === "if_statement" ? "Se" : "Condição")
+            : event.kind === "call" ? (event.call.callKind === "method_ref" ? "Referência" : "Chamada")
+            : event.kind === "sql" ? "SQL" : event.kind === "throw" ? "Lança" : "Retorna";
+          const value = event.kind === "condition" ? event.condition.text
+            : event.kind === "call" ? flowCallText(event.call)
+            : event.kind === "sql" ? event.text : event.kind === "throw" ? event.exception.exceptionType : event.outcome.expression ?? "Sem valor";
+          const guard = event.kind === "call" ? event.call.condition : event.kind === "throw" ? event.exception.condition
+            : event.kind === "return" ? event.outcome.condition : null;
+          return <li key={`${event.kind}:${event.line}:${i}`} className="flex items-start justify-between gap-1.5 py-1.5">
+            <div className="min-w-0 space-y-0.5 text-[10.5px] text-ink-2 [overflow-wrap:anywhere]">
+              <strong className="font-semibold">{label}</strong> <code className="text-ink">{value}</code>
+              {guard && <div>Quando <code>{guard}</code></div>}
+              {event.kind === "call" && event.unresolved && <div>{event.targets.length ? "Despacho com destino possível" : "Destino não identificado"}</div>}
+            </div>
+            <SourceLine line={event.line} onOpen={onOpenLine} />
+          </li>;
+        })}
+      </ol>
+      {visible < events.length && <button type="button" className="btn nodrag nopan !h-6 !text-[10.5px]" onClick={event => {
+        event.stopPropagation();
+        setVisible(count => count + 25);
+      }}>Mostrar mais eventos</button>}
+      {declarations.length > 0 && <p className="m-0 pt-1 text-[10.5px] text-ink-2">Declaradas na assinatura <code>{declarations.map(site => site.exceptionType).join(", ")}</code></p>}
+    </div>
+  </NodeDisclosure>;
 }
 
 const FlowOperationNode = memo(function FlowOperationNode({
   data,
 }: NodeProps<Node<FlowOperationData, "flowOperation">>) {
-  const accent = layerAccent(data.stereotype);
-  const c = `var(--c-${accent})`;
+  const c = diagramColor(data.methodName ? "method" : diagramSymbolColor(data.symbolKind, data.stereotype));
   const inPos = data.direction === "RIGHT" ? Position.Left : Position.Top;
   const outPos = data.direction === "RIGHT" ? Position.Right : Position.Bottom;
 
   return (
     <div
-      className="w-[348px] rounded-2xl transition-shadow"
+      className="w-[348px] rounded-2xl transition-shadow [overflow-wrap:anywhere]"
       style={{
         background: "var(--island-solid)",
-        border: data.confirmed
-          ? `1.5px solid ${data.active ? c : `color-mix(in srgb, ${c} 44%, var(--line-strong))`}`
-          : `1.5px dashed ${data.active ? "var(--c-amber)" : "color-mix(in srgb, var(--c-amber) 55%, var(--line-strong))"}`,
+        border: `1.5px solid ${data.active ? c : `color-mix(in srgb, ${c} var(--diagram-border-strength), var(--line-strong))`}`,
         boxShadow: data.active
-          ? `0 0 0 4px color-mix(in srgb, ${c} 24%, transparent), var(--shadow-pop)`
+          ? "var(--shadow-pop)"
           : "var(--shadow-island)",
       }}
     >
@@ -329,7 +357,7 @@ const FlowOperationNode = memo(function FlowOperationNode({
       <div
         className="flex items-start justify-between gap-2 rounded-t-2xl px-3.5 py-2.5"
         style={{
-          background: `color-mix(in srgb, ${c} 13%, transparent)`,
+          background: `color-mix(in srgb, ${c} var(--diagram-surface-strength), var(--island-solid))`,
           borderBottom: "1px solid var(--line)",
         }}
       >
@@ -337,14 +365,14 @@ const FlowOperationNode = memo(function FlowOperationNode({
           <span
             className="mt-0.5 inline-flex h-5 min-w-[24px] shrink-0 items-center justify-center rounded-md px-1.5 font-mono text-[10.5px] font-bold"
             style={{
-              background: `color-mix(in srgb, ${c} 24%, var(--island-solid))`,
+              background: `color-mix(in srgb, ${c} var(--diagram-glyph-strength), var(--island-solid))`,
               color: c,
               border: `1px solid color-mix(in srgb, ${c} 45%, transparent)`,
             }}
           >
             #{data.stepNumber}
           </span>
-          <SymbolIcon kind={data.symbolKind} size={18} />
+          <SymbolIcon kind={data.symbolKind} stereotype={data.stereotype} size={18} />
           <div className="min-w-0">
             <div className="break-words text-[13px] font-semibold leading-snug text-ink">
               {data.className}
@@ -357,27 +385,6 @@ const FlowOperationNode = memo(function FlowOperationNode({
           </div>
         </div>
 
-        <span
-          className="shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[9.5px] font-semibold"
-          style={
-            data.confirmed
-              ? {
-                  color: "var(--c-jade)",
-                  background: "color-mix(in srgb, var(--c-jade) 15%, transparent)",
-                }
-              : {
-                  color: "var(--c-amber)",
-                  background: "color-mix(in srgb, var(--c-amber) 16%, transparent)",
-                }
-          }
-          title={
-            data.confirmed
-              ? "Destino declarado resolvido estaticamente; execução não observada"
-              : "Caminho possível: despacho por interface não confirmado em execução"
-          }
-        >
-          {data.confirmed ? "Estático" : "Possível"}
-        </span>
       </div>
 
       {/* Body */}
@@ -394,30 +401,33 @@ const FlowOperationNode = memo(function FlowOperationNode({
             </span>
           </div>
           {data.returnType && (
-            <span className="chip !text-[10px]">
-              retorna {simpleType(data.returnType)}
+            <span className="max-w-[60%] text-right font-mono text-[10.5px] text-ink-2">
+              {data.returnType}
             </span>
           )}
         </div>
 
-        <div className="rounded-xl border border-line bg-field px-3 py-2 font-mono text-[11.5px] leading-relaxed text-ink">
+        <div className="flex items-start gap-2 rounded-xl border border-line bg-field px-3 py-2 font-mono text-[11.5px] leading-relaxed text-ink">
+          {data.methodName && <DiagramIcon role="method" size={14} />}
           <span className="break-words">{data.signature}</span>
         </div>
 
-        {data.argHint && (
-          <div className="flex items-center gap-1.5 font-mono text-[10.5px]">
-            <span className="text-ink-3">Literal:</span>
-            <span
-              className="break-all rounded px-1.5 py-0.5"
-              style={{
-                color: "var(--c-amber)",
-                background: "color-mix(in srgb, var(--c-amber) 14%, transparent)",
-              }}
-            >
-              &quot;{data.argHint}&quot;
-            </span>
-          </div>
-        )}
+        {data.missingResult && <div className="text-[10.5px] text-ink-2">
+          Sem resultado <code className="text-[var(--diagram-failure)]">{data.missingResult}</code>
+        </div>}
+        {data.argumentsPassed.length > 0 && <NodeDisclosure label={`Argumentos passados (${data.argumentsPassed.length})`}>
+          <dl className="m-0 divide-y divide-line rounded-lg border border-line bg-field px-2">
+            {data.argumentsPassed.map((argument, i) => <div key={i} className="grid grid-cols-2 gap-2 py-1.5 font-mono text-[10.5px]">
+              <dt className="min-w-0 text-ink"><code>{argument.expression}</code></dt>
+              {argument.parameter && <dd className="m-0 min-w-0 text-ink-2">{argument.parameter}: {argument.type}</dd>}
+            </div>)}
+          </dl>
+        </NodeDisclosure>}
+        <OperationEvents node={data.tree} onOpenLine={data.onOpenLine} />
+
+        {data.callExpression && <div className="text-[10.5px] text-ink-2">
+          No chamador <code className="text-ink">{data.callExpression}</code>
+        </div>}
 
         {/* Footer actions */}
         <div className="flex items-center justify-between gap-2 pt-0.5">
@@ -433,7 +443,7 @@ const FlowOperationNode = memo(function FlowOperationNode({
             Codigo
           </button>
 
-          {data.childCount > 0 && (
+          {data.hasFlow && (
             <button
               type="button"
               className="btn nodrag nopan !h-6 !px-2 !text-[11px]"
@@ -442,19 +452,18 @@ const FlowOperationNode = memo(function FlowOperationNode({
                 data.onToggleCollapse();
               }}
               style={{
-                borderColor: `color-mix(in srgb, ${c} 45%, var(--line-strong))`,
+                borderColor: `color-mix(in srgb, ${c} var(--diagram-border-strength), var(--line-strong))`,
               }}
             >
               {data.collapsed ? (
                 <>
                   <ChevronRight size={12} style={{ color: c }} />
-                  Expandir {data.childCount}{" "}
-                  {data.childCount === 1 ? "chamada" : "chamadas"}
+                  Abrir etapas
                 </>
               ) : (
                 <>
                   <ChevronDown size={12} style={{ color: c }} />
-                  Recolher ({data.childCount})
+                  Recolher etapas
                 </>
               )}
             </button>
@@ -480,14 +489,13 @@ interface FlowExternalData extends Record<string, unknown> {
   tech: "cics" | "soap";
   direction: FlowDirection;
   active: boolean;
-  confirmed: boolean;
   onOpenCode: () => void;
 }
 
 const FlowExternalNode = memo(function FlowExternalNode({
   data,
 }: NodeProps<Node<FlowExternalData, "flowExternal">>) {
-  const c = data.tech === "cics" ? "var(--c-orange)" : "var(--c-sky)";
+  const c = diagramColor("integration");
   const inPos = data.direction === "RIGHT" ? Position.Left : Position.Top;
   const outPos = data.direction === "RIGHT" ? Position.Right : Position.Bottom;
 
@@ -496,9 +504,9 @@ const FlowExternalNode = memo(function FlowExternalNode({
       className="w-[332px] rounded-2xl transition-shadow"
       style={{
         background: "var(--island-solid)",
-        border: `2px solid ${data.active ? c : `color-mix(in srgb, ${c} 55%, var(--line-strong))`}`,
+        border: `2px solid ${data.active ? c : `color-mix(in srgb, ${c} var(--diagram-border-strength), var(--line-strong))`}`,
         boxShadow: data.active
-          ? `0 0 0 4px color-mix(in srgb, ${c} 24%, transparent), var(--shadow-pop)`
+          ? "var(--shadow-pop)"
           : "var(--shadow-island)",
       }}
     >
@@ -511,7 +519,7 @@ const FlowExternalNode = memo(function FlowExternalNode({
       <div
         className="flex items-center justify-between gap-2 rounded-t-[14px] px-3.5 py-2.5"
         style={{
-          background: `color-mix(in srgb, ${c} 18%, transparent)`,
+          background: `color-mix(in srgb, ${c} var(--diagram-surface-strength), var(--island-solid))`,
           borderBottom: "1px solid var(--line)",
         }}
       >
@@ -527,14 +535,13 @@ const FlowExternalNode = memo(function FlowExternalNode({
             {data.tech === "cics" ? "Fronteira Mainframe / CICS" : "Integracao SOAP Externa"}
           </span>
         </div>
-        <Cpu size={15} style={{ color: c }} />
+        <DiagramIcon role="integration" size={15} />
       </div>
 
       <div className="space-y-2 p-3.5">
         <div className="break-words text-[13px] font-semibold text-ink">
           {data.className}
         </div>
-        {!data.confirmed && <div className="text-[11px] font-semibold" style={{color: "var(--c-amber)"}}>Caminho possível · despacho não confirmado</div>}
         <div className="rounded-xl border border-line bg-field px-3 py-2 font-mono text-[11.5px] text-ink">
           <span className="break-words">{data.methodSignature}</span>
         </div>
@@ -542,7 +549,7 @@ const FlowExternalNode = memo(function FlowExternalNode({
           <div
             className="flex items-center justify-between rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
             style={{
-              background: `color-mix(in srgb, ${c} 14%, transparent)`,
+              background: `color-mix(in srgb, ${c} var(--diagram-surface-strength), var(--island-solid))`,
               color: c,
             }}
           >
@@ -577,25 +584,24 @@ const FlowExternalNode = memo(function FlowExternalNode({
 
 interface FlowConditionData extends Record<string, unknown> {
   condition: string;
-  exceptionType: string;
-  ownerMethod: string;
+  line: number;
+  active?: boolean;
+  onOpenLine: (line: number) => void;
   direction: FlowDirection;
 }
 
 const FlowConditionNode = memo(function FlowConditionNode({
   data,
 }: NodeProps<Node<FlowConditionData, "flowCondition">>) {
-  const c = "var(--c-amber)";
+  const c = "var(--diagram-decision)";
   const inPos = data.direction === "RIGHT" ? Position.Left : Position.Top;
   const outPos = data.direction === "RIGHT" ? Position.Right : Position.Bottom;
 
   return (
     <div
-      className="w-[286px] rounded-2xl p-3"
+      className="w-[286px] rounded-xl border bg-island-solid p-3"
       style={{
-        background:
-          "linear-gradient(145deg, color-mix(in srgb, var(--c-amber) 14%, var(--island-solid)), var(--island-solid))",
-        border: "1.5px solid color-mix(in srgb, var(--c-amber) 50%, var(--line-strong))",
+        borderColor: data.active ? c : "color-mix(in srgb, var(--diagram-decision) var(--diagram-border-strength), var(--line-strong))",
         boxShadow: "var(--shadow-island)",
       }}
     >
@@ -604,87 +610,68 @@ const FlowConditionNode = memo(function FlowConditionNode({
         position={inPos}
         style={{ width: 8, height: 8, background: c, border: "2px solid var(--island-solid)" }}
       />
-      <div className="flex items-center gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
         <span
           className="inline-flex h-6 w-6 shrink-0 rotate-45 items-center justify-center rounded-[5px]"
           style={{
-            background: "color-mix(in srgb, var(--c-amber) 24%, transparent)",
-            border: "1px solid color-mix(in srgb, var(--c-amber) 60%, transparent)",
+            background: "color-mix(in srgb, var(--diagram-decision) var(--diagram-glyph-strength), var(--island-solid))",
+            border: "1px solid color-mix(in srgb, var(--diagram-decision) var(--diagram-border-strength), var(--line-strong))",
             color: c,
           }}
         >
-          <Split size={12} className="-rotate-45" />
+          <span className="-rotate-45"><DiagramIcon role="decision" size={14} /></span>
         </span>
-        <div className="min-w-0">
-          <div className="font-mono text-[10px] font-bold uppercase tracking-wider" style={{ color: c }}>
-            Regra / Desvio Condicional
-          </div>
-          <div className="truncate font-mono text-[10px] text-ink-3">{data.ownerMethod}()</div>
+          <span className="text-[12px] font-semibold text-ink">Decisão</span>
         </div>
+        <SourceLine line={data.line} onOpen={data.onOpenLine} />
       </div>
 
-      <div className="mt-2 rounded-lg border border-line bg-field px-2.5 py-1.5 font-mono text-[11px] text-ink">
-        <span style={{ color: c }}>se </span>
-        <span className="break-words">({data.condition})</span>
+      <div className="mt-2 rounded-lg border border-line bg-field px-2.5 py-1.5 font-mono text-[11px] text-ink [overflow-wrap:anywhere]">
+        {data.condition}
       </div>
-
       <Handle
         type="source"
         position={outPos}
-        style={{ width: 8, height: 8, background: "var(--c-rose)", border: "2px solid var(--island-solid)" }}
+        style={{ width: 8, height: 8, background: c, border: "2px solid var(--island-solid)" }}
       />
     </div>
   );
 });
 
-interface FlowDbData extends Record<string, unknown> {
-  tableName: string;
-  ownerClass: string;
-  dbTech?: string;
+interface FlowActionData extends Record<string, unknown> {
+  variant: "call" | "return" | "throw";
+  label: string;
+  text?: string;
+  missingResult?: string;
+  line?: number;
+  active?: boolean;
+  connect?: boolean;
   direction: FlowDirection;
+  onOpenLine?: (line: number) => void;
 }
 
-const FlowDbNode = memo(function FlowDbNode({
+const FlowActionNode = memo(function FlowActionNode({
   data,
-}: NodeProps<Node<FlowDbData, "flowDb">>) {
-  const c = "var(--c-teal)";
+}: NodeProps<Node<FlowActionData, "flowAction">>) {
   const inPos = data.direction === "RIGHT" ? Position.Left : Position.Top;
-
-  return (
-    <div
-      className="w-[248px] rounded-2xl px-3.5 py-3"
-      style={{
-        background:
-          "linear-gradient(180deg, color-mix(in srgb, var(--c-teal) 14%, var(--island-solid)), var(--island-solid))",
-        border: "1.5px solid color-mix(in srgb, var(--c-teal) 52%, var(--line-strong))",
-        boxShadow: "var(--shadow-island)",
-      }}
-    >
-      <Handle
-        type="target"
-        position={inPos}
-        style={{ width: 8, height: 8, background: c, border: "2px solid var(--island-solid)" }}
-      />
-      <div className="flex items-center gap-2.5">
-        {data.dbTech ? (
-          <TechIconOnly tech={data.dbTech} size={20} />
-        ) : (
-          <Database size={18} style={{ color: c }} />
-        )}
-        <div className="min-w-0">
-          <div className="font-mono text-[9.5px] font-bold uppercase tracking-wider" style={{ color: c }}>
-            Tabela SQL Detectada
-          </div>
-          <div className="break-all font-mono text-[12.5px] font-bold text-ink">
-            {data.tableName}
-          </div>
-        </div>
-      </div>
-      <div className="mt-1.5 font-mono text-[10px] text-ink-3">
-        Referenciada em {data.ownerClass} · execução não verificada
-      </div>
+  const outPos = data.direction === "RIGHT" ? Position.Right : Position.Bottom;
+  const role = data.variant === "throw" ? "failure" : data.variant === "return" ? "exit" : "method";
+  const accent = diagramColor(role);
+  const handleStyle = { width: 8, height: 8, background: accent, border: "2px solid var(--island-solid)" };
+  return <div className="w-[258px] rounded-xl border bg-island-solid px-3 py-2 [overflow-wrap:anywhere]"
+    style={{ borderColor: data.active ? accent : "var(--line-strong)", boxShadow: "var(--shadow-island)" }}>
+    <Handle type="target" position={inPos} style={handleStyle} />
+    <div className="flex items-center justify-between gap-2">
+      <span className="flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: accent }}>
+        <DiagramIcon role={role} size={14} /> {data.label}
+      </span>
+      {data.line && data.onOpenLine && <SourceLine line={data.line} onOpen={data.onOpenLine} />}
     </div>
-  );
+    {data.text && <code className="block text-[11px] leading-relaxed text-ink">{data.text}</code>}
+    {data.missingResult && <div className="mt-1 text-[10.5px] text-ink-2">Sem resultado <code className="text-[var(--diagram-failure)]">{data.missingResult}</code></div>}
+    {data.connect !== false && <Handle type="source" position={outPos} style={handleStyle} />}
+  </div>;
 });
 
 interface FlowOutcomeData extends Record<string, unknown> {
@@ -693,7 +680,9 @@ interface FlowOutcomeData extends Record<string, unknown> {
   title: string;
   subtitle: string;
   fields: FlowDataField[];
-  enumDeclaredValues?: string[];
+  modelName?: string;
+  returnSites?: MethodSummary["returnSites"];
+  onOpenLine?: (line: number) => void;
   direction: FlowDirection;
 }
 
@@ -701,15 +690,15 @@ const FlowOutcomeNode = memo(function FlowOutcomeNode({
   id, data,
 }: NodeProps<Node<FlowOutcomeData, "flowOutcome">>) {
   const isReturn = data.variant === "return";
-  const c = isReturn ? "var(--c-jade)" : "var(--c-rose)";
+  const c = diagramColor(isReturn ? "exit" : "failure");
   const inPos = data.direction === "RIGHT" ? Position.Left : Position.Top;
 
   return (
     <div
       className="w-[286px] rounded-[20px] p-3.5 [overflow-wrap:anywhere]"
       style={{
-        background: `linear-gradient(145deg, color-mix(in srgb, ${c} 13%, var(--island-solid)), var(--island-solid))`,
-        border: `${isReturn ? "2px solid" : "1.5px dashed"} color-mix(in srgb, ${c} 55%, var(--line-strong))`,
+        background: "var(--island-solid)",
+        border: `${isReturn ? "2px solid" : "1.5px dashed"} color-mix(in srgb, ${c} var(--diagram-border-strength), var(--line-strong))`,
         boxShadow: "var(--shadow-island)",
       }}
     >
@@ -719,14 +708,10 @@ const FlowOutcomeNode = memo(function FlowOutcomeNode({
         style={{ width: 8, height: 8, background: c, border: "2px solid var(--island-solid)" }}
       />
       <div className="flex items-center gap-2">
-        {isReturn ? (
-          <CheckCircle2 size={17} style={{ color: c }} className="shrink-0" />
-        ) : (
-          <AlertTriangle size={17} style={{ color: c }} className="shrink-0" />
-        )}
+        <DiagramIcon role={isReturn ? "exit" : "failure"} size={17} />
         <div className="min-w-0">
           <div className="font-mono text-[10px] font-bold uppercase tracking-wider" style={{ color: c }}>
-            {isReturn ? "Saída · retorno declarado" : "Exceção identificada"}
+            {isReturn ? "Saída" : "Exceção lançada"}
           </div>
           <div className="break-words font-mono text-[12.5px] font-semibold text-ink">
             {data.title}
@@ -735,11 +720,32 @@ const FlowOutcomeNode = memo(function FlowOutcomeNode({
       </div>
       <div className="mt-1 text-[11px] text-ink-2">{data.subtitle}</div>
 
-      {isReturn && (data.enumDeclaredValues || data.fields.length > 0) && (
+      {isReturn && data.fields.length > 0 && (
         <div className="mt-2.5 space-y-1 rounded-xl border border-line bg-field p-2">
-                    <FlowDataFields fields={data.fields} />
+          <div className="flex items-center gap-1 text-[10.5px] font-semibold text-ink-2">
+            {data.modelName && <DiagramIcon role="object" size={13} />}
+            <span>
+            {data.modelName && data.modelName !== data.title
+              ? <>Campos de <code className="text-ink">{data.modelName}</code></>
+              : "Campos do retorno"}
+            </span>
+          </div>
+          <FlowDataFields fields={data.fields} />
         </div>
       )}
+      {!!data.returnSites?.length && <div className="mt-2">
+        <NodeDisclosure label={`Retornos no código (${data.returnSites.length})`}>
+          <ol className="nowheel m-0 max-h-[260px] list-none divide-y divide-line overflow-auto rounded-lg border border-line bg-field px-2">
+            {data.returnSites.map((site, i) => <li key={i} className="flex items-start justify-between gap-1.5 py-1.5 text-[10.5px] text-ink-2">
+              <div className="min-w-0">
+                <code className="text-ink">{site.expression ?? "Sem valor"}</code>
+                {site.condition && <div>Quando <code>{site.condition}</code></div>}
+              </div>
+              {data.onOpenLine && <SourceLine line={site.line} onOpen={data.onOpenLine} />}
+            </li>)}
+          </ol>
+        </NodeDisclosure>
+      </div>}
       <EnumToggle ownerId={id} direction={data.direction} behind={false} count={data.enumCount} />
     </div>
   );
@@ -759,8 +765,8 @@ const FLOW_ENUM_WIDTH = 270;
 function FlowEnumCard({ data }: { data: FlowEnumData }) {
   return (
     <div className="shrink-0 rounded-2xl border border-dashed bg-island-solid p-3 [overflow-wrap:anywhere]"
-      style={{ width: FLOW_ENUM_WIDTH, borderColor: "var(--c-violet)", boxShadow: "var(--shadow-island)" }}>
-      <div className="text-[10px] font-semibold uppercase text-[var(--c-violet)]">Enum · tipo da {data.side}</div>
+      style={{ width: FLOW_ENUM_WIDTH, borderColor: "var(--diagram-enum)", boxShadow: "var(--shadow-island)" }}>
+      <div className="text-[10px] font-semibold uppercase text-[var(--diagram-enum)]">Enum · tipo da {data.side}</div>
       <div className="mt-1 flex items-center gap-2">
         <SymbolIcon kind="Enum" size={16} />
         <button type="button" className="nodrag nopan min-w-0 cursor-pointer text-left font-mono text-[12px] font-bold text-ink hover:underline"
@@ -773,7 +779,7 @@ function FlowEnumCard({ data }: { data: FlowEnumData }) {
         {data.values.length ? data.values.map(value => (
           <li key={value.name} className="flex min-h-6 items-baseline gap-2 px-1" title={value.description ?? undefined}>
             <span className="min-w-8 shrink-0 rounded px-1.5 text-center font-mono text-[12px] font-bold text-ink"
-              style={{ background: "color-mix(in srgb, var(--c-violet) 22%, transparent)" }}>{value.code ?? "—"}</span>
+              style={{ background: "color-mix(in srgb, var(--diagram-enum) var(--diagram-glyph-strength), var(--island-solid))" }}>{value.code ?? "—"}</span>
             <span className="min-w-0 font-mono text-ink-2">{value.name}{value.description && <span className="text-ink-3"> · {value.description}</span>}
               {value.attributes.length > 0 && <span className="block text-[9.5px] text-ink-3">{value.attributes.map(a => `${a.name}: ${a.value}`).join(" · ")}</span>}</span>
           </li>
@@ -788,14 +794,14 @@ const FLOW_NODE_TYPES = {
   flowOperation: FlowOperationNode,
   flowExternal: FlowExternalNode,
   flowCondition: FlowConditionNode,
-  flowDb: FlowDbNode,
+  flowAction: FlowActionNode,
   flowOutcome: FlowOutcomeNode,
 };
 
 const flowViewports = new Map<string, Viewport>();
 type FlowLayoutNode = Node & { w: number; h: number };
 type FlowLayout = { direction: FlowDirection; nodes: FlowLayoutNode[]; edges: Edge[] };
-type WalkableStep = { nodeId: string; symbolId: string; methodName: string | null; label: string };
+type WalkableStep = { nodeId: string; symbolId: string; methodName: string | null; label: string; line?: number };
 const FLOW_MIN_ZOOM = 0.2;
 const FLOW_ENUM_GAP = 64;
 
@@ -828,7 +834,7 @@ function FlowEnumExpansion({ owner, cards, direction, neighbors }: { owner: Flow
   return (
     <>
       {placement && <svg aria-hidden="true" className="pointer-events-none absolute left-0 top-0 overflow-visible" width={1} height={1}>
-        <line x1={placement.from.x} y1={placement.from.y} x2={placement.to.x} y2={placement.to.y} stroke="var(--c-violet)" strokeWidth={1.85} strokeDasharray="6 4" />
+        <line x1={placement.from.x} y1={placement.from.y} x2={placement.to.x} y2={placement.to.y} stroke="var(--diagram-enum)" strokeWidth={1.85} strokeDasharray="6 4" />
       </svg>}
       <div ref={contentRef} role="group" aria-label={before ? "Enums da entrada" : "Enums do retorno"}
         className={`nodrag nopan nowheel pointer-events-auto absolute flex w-max gap-5 ${horizontal ? "flex-col" : "flex-row"}`}
@@ -906,12 +912,10 @@ function FlowchartCanvasInner({
     const enumsByOwner = new Map<string, FlowEnumData[]>();
     const walkSteps: WalkableStep[] = [];
 
-    const sky = readThemeColor("sky", "#5aa7ff");
-    const jade = readThemeColor("jade", "#43c59a");
-    const amber = readThemeColor("amber", "#eab04a");
-    const orange = readThemeColor("orange", "#f2905a");
-    const teal = readThemeColor("teal", "#42c3cf");
-    const rose = readThemeColor("rose", "#f0768a");
+    const linkColor = readDiagramColor("link");
+    const entryColor = readDiagramColor("entry");
+    const exitColor = readDiagramColor("exit");
+    const failureColor = readDiagramColor("failure");
     const islandSolid = readCssVar("island-solid", "#1e2128");
     const ink = readCssVar("ink", "#e9ebf0");
     const lineStrong = readCssVar("line-strong", "rgba(255,255,255,0.16)");
@@ -976,14 +980,25 @@ function FlowchartCanvasInner({
     const dtoSymbol = activeEntry?.bodySymbol ?? null;
     const dtoName = activeEntry?.bodyParam?.type ?? null;
     const dtoEnum = dtoName ? enumValuesForType(dtoName, rootTree.symbol, dtoSymbol) : undefined;
-    const dtoFields = idx && dtoSymbol && dtoSymbol.kind !== "Enum" ? fieldsWithNestedEnums(buildFieldTree(idx, dtoSymbol, 6)) : [];
-    const otherParams = (activeEntry?.otherParams ?? rootMethod?.parameters.map((raw, index) => parseParam(raw, rootMethod.typedParameters?.[index])) ?? [])
-      .map(parameter => ({
-        name: activeEntry ? `[${parameter.source}] ${parameter.name}` : parameter.name,
-        type: parameter.type,
-        required: false,
-        enumDeclaredValues: idx ? enumValuesForType(parameter.type, rootTree.symbol, resolveType(idx, parameter.type, rootTree.symbol)) : undefined,
-      }));
+    const shape = (symbol: SymbolRecord | null) => idx && symbol && symbol.kind !== "Enum" ? buildFieldTree(idx, symbol, 6) : [];
+    const dtoFields = shape(dtoSymbol);
+    const sourceLabels = { path: "Caminho", query: "Consulta", header: "Cabeçalho", cookie: "Cookie", body: "Argumento" };
+    const otherParams = (activeEntry?.otherParams ?? rootMethod?.parameters.map((raw, index) => parseParam(raw, rootMethod.typedParameters?.[index])) ?? []);
+    const paramModels = otherParams.map(parameter => ({
+      parameter,
+      symbol: idx ? resolveType(idx, parameter.type, rootTree.symbol) : null,
+    }));
+    const paramFields = paramModels.map(({ parameter, symbol }) => ({
+      name: parameter.name,
+      source: activeEntry ? sourceLabels[parameter.source] : undefined,
+      type: parameter.type,
+      required: false,
+      enumDeclaredValues: enumValuesForType(parameter.type, rootTree.symbol, symbol),
+      children: shape(symbol),
+    }));
+    const enumUses = (fields: FieldNode[], prefix = "") => fieldsWithNestedEnums(fields).flatMap(field =>
+      field.enumSymbol ? [{ symbol: field.enumSymbol, use: `${prefix}${field.name}`, lookup: field.enumLookup }] : []
+    );
 
     const addEnumCards = (ownerId: string, side: FlowEnumData["side"], found: { symbol: SymbolRecord; use: string; lookup?: string | null }[]) => {
       const byEnum = new Map<string, { symbol: SymbolRecord; uses: string[]; lookup?: string | null }>();
@@ -1002,9 +1017,9 @@ function FlowchartCanvasInner({
       })));
     };
 
-    const entryNodeId = "flow-entry-port";
+    const entryNodeId = FLOW_ENTRY_ID;
     const entryH = 128 + (dtoName ? 68 + dataFieldsHeight(dtoFields) : 0)
-      + (otherParams.length ? 44 + dataFieldsHeight(otherParams) : 0);
+      + (paramFields.length ? 44 + dataFieldsHeight(paramFields) : 0);
     nodes.push({
       id: entryNodeId,
       type: "flowEntry",
@@ -1015,10 +1030,10 @@ function FlowchartCanvasInner({
         protocol,
         httpMethod: rootMethod?.httpMethods?.length ? rootMethod.httpMethods.join(" | ") : rootMethod?.httpMethod ?? null,
         title: entryTitle,
+        dtoParam: activeEntry?.bodyParam?.name ?? null,
         dtoName,
         dtoFields,
-        dtoEnum,
-        otherParams,
+        otherParams: paramFields,
         direction,
         active: false,
         hasDtoSymbol: !!activeEntry && !!dtoSymbol && dtoSymbol.kind !== "Enum",
@@ -1029,55 +1044,47 @@ function FlowchartCanvasInner({
     });
     addEnumCards(entryNodeId, "entrada", [
       ...(dtoSymbol?.kind === "Enum" && dtoEnum ? [{ symbol: dtoSymbol, use: "corpo da requisição" }] : []),
-      ...dtoFields.flatMap(field => field.enumSymbol ? [{ symbol: field.enumSymbol, use: field.name, lookup: field.enumLookup }] : []),
-      ...(idx ? (activeEntry?.otherParams ?? []).flatMap(parameter => {
-        const symbol = resolveType(idx, parameter.type, rootTree.symbol);
-        return symbol && enumValuesForType(parameter.type, rootTree.symbol, symbol) ? [{ symbol, use: `[${parameter.source}] ${parameter.name}` }] : [];
-      }) : []),
+      ...enumUses(dtoFields),
+      ...paramModels.flatMap(({ parameter, symbol }, index) => [
+        ...(symbol && paramFields[index].enumDeclaredValues ? [{ symbol, use: parameter.name }] : []),
+        ...enumUses(paramFields[index].children, `${parameter.name}.`),
+      ]),
     ]);
 
     let stepCounter = 0;
-
-    const traverse = (
-      tNode: FlowTreeNode,
-      parentCanvasId: string,
-      edgeLabelFromParent: string | undefined
-    ) => {
-      stepCounter += 1;
+    const failureNodes = new Set<string>();
+    const branchLabels = { yes: "Sim", no: "Não" };
+    const traverse = (tNode: FlowTreeNode, options: { inlineEntry?: string; missingResult?: string } = {}) => {
+      if (!options.inlineEntry) stepCounter += 1;
       const currentStepNumber = stepCounter;
-      const canvasId = `step::${tNode.id}`;
+      const canvasId = options.inlineEntry ?? `step::${tNode.id}`;
       const sym = tNode.symbol;
       const m = tNode.method;
       const proj = projectsById.get(sym.projectId);
-      walkSteps.push({
+      if (!options.inlineEntry) walkSteps.push({
         nodeId: canvasId,
         symbolId: sym.id,
         methodName: m?.id ?? null,
         label: `${sym.name}.${m?.name ?? ""}()`,
       });
 
-      if (tNode.condition) {
-        const conditionId = `guard::${tNode.id}`;
-        nodes.push({id: conditionId, type: "flowCondition", position: {x: 0, y: 0}, w: 286, h: 124 + Math.ceil(tNode.condition.length / 32) * 18, data: {condition: tNode.condition, ownerMethod: m?.name ?? sym.name, exceptionType: "", direction}});
-        edges.push(makeEdge(`guard-edge::${tNode.id}`, parentCanvasId, conditionId, amber, "condição no código"));
-        parentCanvasId = conditionId;
-        edgeLabelFromParent = "quando verdadeira";
-      }
-      const isCollapsed = collapsedIds.has(tNode.id);
+      const isRoot = tNode === rootTree || !!options.inlineEntry;
+      const instructions = visibleControlFlow(tNode, idx);
+      const isCollapsed = !isRoot && collapsedIds.has(tNode.id);
+      const hasFlow = instructions.some(instruction => instruction.kind !== "inspect" && instruction.kind !== "return");
 
-      const formattedParams = m
-        ? m.parameters
-            .map((raw, i) => {
-              const p = parseParam(raw, m.typedParameters?.[i]);
-              return p.name ? `${p.name}: ${simpleType(p.type)}` : simpleType(p.type);
-            })
-            .join(", ")
-        : "";
+      const parameters = m?.parameters.map((raw, i) => parseParam(raw, m.typedParameters?.[i])) ?? [];
+      const formattedParams = parameters.map(p => p.name ? `${p.name}: ${p.type}` : p.type).join(", ");
+      const argumentsPassed = (tNode.callSite?.arguments ?? []).map((expression, i) => {
+        const last = parameters.at(-1);
+        const parameter = parameters[i] ?? (last?.type.includes("...") || m?.parameters.at(-1)?.includes("...") ? last : undefined);
+        return { expression, parameter: parameter?.name, type: parameter?.type };
+      });
       const signature = m
         ? `${m.name}(${formattedParams})`
         : `${sym.name}`;
 
-      if (sym.stereotype === "CICS") {
+      if (!options.inlineEntry && sym.stereotype === "CICS") {
         nodes.push({
           id: canvasId,
           type: "flowExternal",
@@ -1093,23 +1100,12 @@ function FlowchartCanvasInner({
             tech: "cics",
             direction,
             active: false,
-            confirmed: tNode.confirmed,
             onOpenCode: () => openCodeFor(sym.id, m?.id ?? null),
           },
         });
-        edges.push(
-          makeEdge(
-            `e::${parentCanvasId}->${canvasId}`,
-            parentCanvasId,
-            canvasId,
-            orange,
-            tNode.argHint ? `COMMAREA "${tNode.argHint}"` : edgeLabelFromParent,
-            !tNode.confirmed
-          )
-        );
-      } else {
+      } else if (!options.inlineEntry) {
         const sigLines = Math.max(1, Math.ceil(signature.length / 36));
-        const opH = 196 + sigLines * 18 + (tNode.argHint ? 26 : 0);
+        const opH = 196 + sigLines * 18 + (tNode.callSite ? 40 : 0);
 
         nodes.push({
           id: canvasId,
@@ -1129,174 +1125,175 @@ function FlowchartCanvasInner({
             languageVersion: proj?.languageVersion ?? null,
             methodName: m?.name ?? null,
             signature,
+            callExpression: tNode.callSite ? flowCallText(tNode.callSite) : undefined,
+            missingResult: options.missingResult,
+            argumentsPassed,
             returnType: m?.returnType ?? null,
-            argHint: tNode.argHint,
-            confirmed: tNode.confirmed,
-            childCount: tNode.children.length,
+            tree: tNode,
+            hasFlow: !isRoot && hasFlow,
             collapsed: isCollapsed,
             direction,
             active: false,
             onToggleCollapse: () => onToggleCollapse(tNode.id),
             onOpenCode: () => openCodeFor(sym.id, m?.id ?? null),
+            onOpenLine: (line: number) => openCodeFor(sym.id, m?.id ?? null, line),
           },
         });
 
-        const wireColor =
-          parentCanvasId === entryNodeId
-            ? jade
-            : tNode.confirmed
-            ? sky
-            : amber;
-
-        edges.push(
-          makeEdge(
-            `e::${parentCanvasId}->${canvasId}`,
-            parentCanvasId,
-            canvasId,
-            wireColor,
-            edgeLabelFromParent,
-            !tNode.confirmed
-          )
-        );
       }
 
-      // Attach SQL Table leaf nodes
-      tNode.sqlTables.forEach((table, tIdx) => {
-        const dbId = `db::${tNode.id}::${table}::${tIdx}`;
+      if (isCollapsed || !m) return canvasId;
+      const graph = connectControlFlow(canvasId, instructions, !m.controlFlow);
+      const canvasIds = new Map<string, string>();
+      const candidateTargets = new Set<string>();
+      const unresolvedCalls = new Set(tNode.unresolvedCalls);
+      const onOpenLine = (line: number) => openCodeFor(sym.id, m.id, line);
+      const targetsByCall = new Map<MethodSummary["calls"][number], FlowTreeNode[]>();
+      for (const child of tNode.children) {
+        if (!child.callSite) continue;
+        const targets = targetsByCall.get(child.callSite) ?? [];
+        targets.push(child);
+        targetsByCall.set(child.callSite, targets);
+      }
+
+      const addAction = (id: string, data: Omit<FlowActionData, "direction">) => {
         nodes.push({
-          id: dbId,
-          type: "flowDb",
-          position: { x: 0, y: 0 },
-          w: 248,
-          h: 102,
-          data: {
-            tableName: table,
-            ownerClass: sym.name,
-            dbTech: undefined,
-            direction,
-          },
+          id, type: "flowAction", position: { x: 0, y: 0 }, w: 258,
+          h: 54 + Math.ceil(String(data.text ?? "").length / 32) * 14,
+          data: { ...data, direction, onOpenLine },
         });
-        edges.push(
-          makeEdge(`e::${canvasId}->${dbId}`, canvasId, dbId, teal, "SQL")
-        );
-      });
-
-      // Attach Guard Conditions & Exception branches
-      tNode.throws.forEach((thr, thrIdx) => {
-        const excId = `exc::${tNode.id}::${thrIdx}`;
-        if (thr.condition) {
-          const condId = `cond::${tNode.id}::${thrIdx}`;
-          nodes.push({
-            id: condId,
-            type: "flowCondition",
-            position: { x: 0, y: 0 },
-            w: 286,
-            h: 124,
-            data: {
-              condition: thr.condition,
-              exceptionType: thr.exceptionType,
-              ownerMethod: m?.name ?? sym.name,
-              direction,
-            },
-          });
-          edges.push(
-            makeEdge(`e::${canvasId}->${condId}`, canvasId, condId, amber, "valida", true)
-          );
-
-          nodes.push({
-            id: excId,
-            type: "flowOutcome",
-            position: { x: 0, y: 0 },
-            w: 286,
-            h: 108,
-            data: {
-              variant: "exception",
-              title: thr.exceptionType,
-              subtitle: `Lancada na linha ${thr.line} quando a condicao ocorre`,
-              fields: [],
-              direction,
-            },
-          });
-          edges.push(
-            makeEdge(`e::${condId}->${excId}`, condId, excId, rose, "falha", true)
-          );
-        } else {
-          nodes.push({
-            id: excId,
-            type: "flowOutcome",
-            position: { x: 0, y: 0 },
-            w: 286,
-            h: 108,
-            data: {
-              variant: "exception",
-              title: thr.exceptionType,
-              subtitle: `Excecao mapeada em ${sym.name} (linha ${thr.line})`,
-              fields: [],
-              direction,
-            },
-          });
-          edges.push(
-            makeEdge(`e::${canvasId}->${excId}`, canvasId, excId, rose, "throws", true)
-          );
+        if (data.variant === "call" && typeof data.line === "number") {
+          walkSteps.push({ nodeId: id, symbolId: sym.id, methodName: m.id, label: String(data.label), line: data.line });
         }
-      });
+      };
 
-      // Recurse into children if not collapsed
-      if (!isCollapsed) {
-        for (const child of tNode.children) {
-          const childCallLabel = child.method
-            ? `${child.confirmed ? "" : "possível: "}${child.method.name}(${child.arguments?.join(", ") ?? ""})`
-            : child.symbol.name;
-          traverse(child, canvasId, childCallLabel);
+      for (const { id, instruction } of graph.nodes) {
+        switch (instruction.kind) {
+          case "decision":
+            nodes.push({
+              id, type: "flowCondition", position: { x: 0, y: 0 }, w: 286,
+              h: 65 + Math.ceil(instruction.condition.length / 34) * 16,
+              data: { condition: instruction.condition, line: instruction.line, onOpenLine, direction },
+            });
+            walkSteps.push({ nodeId: id, symbolId: sym.id, methodName: m.id, label: "Decisão", line: instruction.line });
+            break;
+          case "call": {
+            const call = m.calls[instruction.index];
+            if (!call) break;
+            const candidates = targetsByCall.get(call) ?? [];
+            const chainedFailure = m.calls.find(site => site.methodName === "orElseThrow"
+              && site.chainedFrom === flowCallText(call) && site.line >= call.line);
+            const missingResult = chainedFailure
+              ? chainedFailure.arguments?.[0]?.replace(/^\s*\(\)\s*->\s*/, "") || "Lança exceção" : undefined;
+            if (candidates.length === 1) {
+              canvasIds.set(id, traverse(candidates[0], { missingResult }));
+              if (unresolvedCalls.has(call)) candidateTargets.add(id);
+            } else {
+              addAction(id, {
+                variant: "call", label: call.callKind === "method_ref" ? "Referência a método" : "Chamada",
+                text: flowCallText(call), line: call.line, missingResult,
+              });
+              for (const candidate of candidates) {
+                const target = traverse(candidate);
+                edges.push(makeEdge(`candidate::${id}->${target}`, id, target, linkColor, "Destino candidato", true));
+              }
+            }
+            break;
+          }
+          case "throw": {
+            const site = m.throws[instruction.index];
+            if (!site) break;
+            failureNodes.add(id);
+            addAction(id, { variant: "throw", label: "Lança exceção", text: site.exceptionType, line: site.line, connect: false });
+            break;
+          }
         }
       }
+
+      for (const wire of graph.edges) {
+        const source = canvasIds.get(wire.source) ?? wire.source;
+        const target = canvasIds.get(wire.target) ?? wire.target;
+        const candidate = candidateTargets.has(wire.target);
+        const branchLabel = wire.label ? branchLabels[wire.label] : undefined;
+        const label = candidate ? [branchLabel, "Destino candidato"].filter(Boolean).join(" · ")
+          : branchLabel ?? (wire.source === canvasId && !isRoot ? "Subfluxo" : undefined);
+        const color = failureNodes.has(target) ? failureColor : source === entryNodeId ? entryColor : linkColor;
+        const edge = makeEdge(`control::${wire.source}->${wire.target}::${wire.label ?? ""}`,
+          source, target, color, label, candidate || (wire.uncertain && !wire.label));
+        if (wire.label) {
+          edge.style = { ...edge.style, strokeWidth: 2.5 };
+          edge.labelBgStyle = { ...edge.labelBgStyle, stroke: color };
+        }
+        edges.push(edge);
+      }
+
+      if (isRoot) {
+        const returns = graph.returns.flatMap(site => site.from.map(tail => ({ tail, explicit: true })));
+        const endings = [...returns, ...graph.continues.map(tail => ({ tail, explicit: false }))];
+        for (const { tail, explicit } of endings) {
+          const source = canvasIds.get(tail.id) ?? tail.id;
+          const label = tail.label ? branchLabels[tail.label] : explicit ? undefined : "Saída declarada";
+          const edge = makeEdge(`exit::${tail.id}::${tail.label ?? ""}`, source, FLOW_EXIT_ID,
+            exitColor, label, !!tail.uncertain || !explicit && !m.controlFlow);
+          if (!edges.some(existing => existing.id === edge.id)) edges.push(edge);
+        }
+      } else {
+        graph.returns.forEach(({ index, from }) => {
+          if (!from.some(tail => tail.branch)) return;
+          const site = m.returnSites?.[index];
+          if (!site) return;
+          const id = `${canvasId}::return::${index}`;
+          addAction(id, { variant: "return", label: "Retorna ao chamador", text: site.expression ?? "Sem valor", line: site.line, connect: false });
+          from.forEach(tail => {
+            const source = canvasIds.get(tail.id) ?? tail.id;
+            edges.push(makeEdge(`return::${source}->${id}::${tail.label ?? ""}`, source, id,
+              exitColor, tail.label ? branchLabels[tail.label] : undefined));
+          });
+        });
+      }
+      return canvasId;
     };
 
-    traverse(
-      rootTree,
-      entryNodeId,
-      dtoName ? `envia ${simpleType(dtoName)}` : "aciona handler"
-    );
+    const rootInstructions = visibleControlFlow(rootTree, idx);
+    const rootActions = rootInstructions.filter(step => step.kind !== "return");
+    const soleCall = rootActions.length === 1 && rootActions[0].kind === "call" ? rootMethod?.calls[rootActions[0].index] : null;
+    const delegate = activeEntry && soleCall && rootTree.children.length === 1 && rootTree.children[0].confirmed
+      && rootTree.children[0].callSite === soleCall && rootTree.children[0].method?.returnType === rootMethod?.returnType ? rootTree.children[0] : null;
+    if (delegate) {
+      traverse(delegate, { inlineEntry: entryNodeId });
+    } else {
+      const rootCanvasId = traverse(rootTree);
+      edges.push(makeEdge(`start::${rootCanvasId}`, entryNodeId, rootCanvasId, entryColor, "Inicia o método"));
+    }
 
-    // Terminal Return Outcome Capsule connected from the root handler
-    const rootCanvasId = `step::${rootTree.id}`;
     const returnType = rootMethod?.returnType ?? "void";
-    const responseSymbol =
-      activeEntry?.responseSymbol ??
-      (idx && returnType !== "void"
-        ? resolveType(idx, returnType, rootTree.symbol)
-        : null);
-    const respFields = idx && responseSymbol && responseSymbol.kind !== "Enum" ? fieldsWithNestedEnums(buildFieldTree(idx, responseSymbol, 6)) : [];
+    const returnsValue = !/^void$/i.test(returnType);
+    const responseSymbol = activeEntry?.responseSymbol ?? (idx && returnsValue
+      ? resolveType(idx, returnType, rootTree.symbol) : null);
+    const respFields = shape(responseSymbol);
     const responseEnum = enumValuesForType(returnType, rootTree.symbol, responseSymbol);
-    const outId = "flow-return-outcome";
+    const returnSites = rootMethod?.returnSites ?? [];
+    const outId = FLOW_EXIT_ID;
     nodes.push({
       id: outId,
       type: "flowOutcome",
       position: { x: 0, y: 0 },
       w: 286,
-      h: 112 + dataFieldsHeight(respFields),
+      h: 112 + dataFieldsHeight(respFields) + (returnSites.length ? 24 : 0),
       data: {
         variant: "return",
-        title: simpleType(returnType),
-        subtitle: returnType === "void" ? "O método não declara um valor de retorno." : "Tipo de retorno declarado pelo método.",
+        title: returnType,
+        subtitle: returnsValue ? "Tipo de retorno declarado" : "O método não retorna um valor.",
         fields: respFields,
-        enumDeclaredValues: responseEnum,
+        modelName: responseSymbol?.name,
+        returnSites,
+        onOpenLine: (line: number) => openCodeFor(rootTree.symbol.id, rootMethod?.id, line),
         direction,
       },
     });
-    edges.push(
-      makeEdge(
-        `e::${rootCanvasId}->${outId}`,
-        rootCanvasId,
-        outId,
-        jade,
-        returnType !== "void" ? `retorno declarado: ${simpleType(returnType)}` : "retorno declarado: void"
-      )
-    );
-
     addEnumCards(outId, "saída", [
       ...(responseSymbol?.kind === "Enum" && responseEnum ? [{ symbol: responseSymbol, use: "tipo de retorno" }] : []),
-      ...respFields.flatMap(field => field.enumSymbol ? [{ symbol: field.enumSymbol, use: field.name, lookup: field.enumLookup }] : []),
+      ...enumUses(respFields),
     ]);
 
     return { nodes, edges, enumsByOwner, walkSteps };
@@ -1405,7 +1402,6 @@ function FlowchartCanvasInner({
 
   const layoutNodes = layout?.nodes;
   const layoutEdges = layout?.edges;
-
   const dotColor = readCssVar("canvas-dot", "rgba(255,255,255,0.08)");
 
   const displayNodes = useMemo(() => {
@@ -1422,6 +1418,13 @@ function FlowchartCanvasInner({
   const displayEdges = useMemo(() => (layoutEdges ?? []).map(edge =>
     edge.target === activeStepId ? { ...edge, style: { ...edge.style, strokeWidth: 2.8 } } : edge
   ), [activeStepId, layoutEdges]);
+
+  const centerNode = (id: string) => {
+    const node = layoutNodes?.find(item => item.id === id);
+    if (!node || width < 1 || height < 1) return;
+    const zoom = Math.max(FLOW_MIN_ZOOM, Math.min(1, (width - 32) / node.w, (height - 32) / node.h));
+    void setCenter(node.position.x + node.w / 2, node.position.y + node.h / 2, { zoom });
+  };
 
   return (
     <OpenFlowEnums.Provider value={enumControls}>
@@ -1462,6 +1465,11 @@ function FlowchartCanvasInner({
         })}
       </ViewportPortal>}
     </ReactFlow>
+    {layout && <DiagramLegend colors={["entry", "method", "class", "object", "decision", "failure", "exit", "enum", "integration"]} />}
+    {layout && <div role="group" aria-label="Localizar no diagrama" className="absolute bottom-3 left-3 z-10 flex gap-1">
+      <button type="button" className="btn bg-island-solid !h-7 !text-[11px]" onClick={() => centerNode(FLOW_ENTRY_ID)}>Localizar início</button>
+      <button type="button" className="btn bg-island-solid !h-7 !text-[11px]" onClick={() => centerNode(FLOW_EXIT_ID)}>Localizar saída</button>
+    </div>}
     </div>
     </div>
     </OpenFlowEnums.Provider>
@@ -1544,7 +1552,16 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
     );
   }, [entryPoints, rootTree]);
 
-  const initiallyCollapsed = useMemo(() => new Set(rootTree?.children.filter(node => node.children.length > 0).map(node => node.id)), [rootTree]);
+  const initiallyCollapsed = useMemo(() => {
+    const closed = new Set<string>();
+    const firstCall = rootTree?.children.length === 1 && rootTree.children[0].confirmed ? rootTree.children[0] : null;
+    const collect = (node: FlowTreeNode) => {
+      if (node !== firstCall && (visibleControlFlow(node, idx).some(instruction => instruction.kind !== "inspect" && instruction.kind !== "return"))) closed.add(node.id);
+      node.children.forEach(collect);
+    };
+    rootTree?.children.forEach(collect);
+    return closed;
+  }, [rootTree, idx]);
   const collapsedIds = collapsedOverride ?? initiallyCollapsed;
 
   useEffect(() => {
@@ -1572,7 +1589,7 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
     setActiveStepId(nodeId);
     setCameraStepId(follow ? nodeId : null);
     const step = walkSteps.find(item => item.nodeId === nodeId);
-    if (step && isSourceOpen) openSource(step.symbolId, step.methodName);
+    if (step && isSourceOpen) openSource(step.symbolId, step.methodName, step.line);
   };
 
   if (!snapshot || !rootTree?.method) {
@@ -1597,14 +1614,14 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
     <div className="flex h-full min-w-0 flex-col overflow-hidden [overflow-wrap:anywhere]">
       <div className="view-header">
         <div className="flex min-w-0 items-center gap-2">
-          <SymbolIcon kind={rootSymbol.kind} size={18} />
+          <SymbolIcon kind={rootSymbol.kind} stereotype={rootSymbol.stereotype} size={18} />
           <div className="min-w-0">
             <h1 className="view-title" title={rootMethod.signature}>{activeEntry?.title ?? `${rootSymbol.name}.${rootMethod.name}()`}</h1>
             {activeEntry && <p className="view-description">{rootSymbol.name}.{rootMethod.name}()</p>}
           </div>
         </div>
 
-        <button type="button" className="btn" onClick={() => openSource(currentStep?.symbolId ?? rootSymbol.id, currentStep ? currentStep.methodName : rootMethod.id)}>
+        <button type="button" className="btn" onClick={() => openSource(currentStep?.symbolId ?? rootSymbol.id, currentStep ? currentStep.methodName : rootMethod.id, currentStep?.line)}>
           <Code2 size={15} /> {currentStep ? "Ver código da etapa" : activeEntry ? "Ver código da entrada" : "Ver código do método"}
         </button>
       </div>
@@ -1677,16 +1694,16 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
                   onClick={() => setCollapsedIds(new Set())}
                 >
                   <Maximize2 size={12} />
-                  Expandir subchamadas
+                  Abrir subfluxos
                 </button>
               ) : (
-                rootTree.children.some((c) => c.children.length > 0) && (
+                initiallyCollapsed.size > 0 && (
                   <button
                     type="button"
                     className="btn !h-7 !px-2 !text-[11px]"
                     onClick={collapseDeeperNodes}
                   >
-                    Resumir subchamadas
+                    Resumir subfluxos
                   </button>
                 )
               )}
@@ -1697,7 +1714,7 @@ function ExecutionFlowViewInner({ viewKey }: { viewKey: string }) {
       <details className="shrink-0 border-b border-line bg-field px-4 py-2 text-[11px] text-ink-2">
         <summary className="cursor-pointer">Evidências e limites · chamadas estáticas, sem executar o projeto</summary>
         <div className="max-h-44 space-y-2 overflow-auto py-2">
-          <p className="m-0">A sequência segue a ordem das chamadas no código. Condições, despacho por interface e retornos em tempo de execução podem alterar esse caminho.</p>
+          <p className="m-0">Os ramos indicam quando cada etapa é alcançada. “Destino candidato” indica uma implementação que pode atender à chamada.</p>
           {(() => { const items: FlowTreeNode[] = []; const visit = (n: FlowTreeNode) => {items.push(n); n.children.forEach(visit);}; visit(rootTree); return items.map(n => <div key={n.id}>
             {n.limited && <p className="m-0">{n.symbol.name}.{n.method?.name}: expansão interrompida por ciclo ou limite de profundidade ou quantidade de etapas.</p>}
             {n.unresolvedCalls.map((call, i) => <button key={i} type="button" className="row block w-full break-all px-2 py-1 text-left font-mono" onClick={() => openSource(n.symbol.id, n.method?.id, call.line)}>{n.symbol.name} · L{call.line} · {call.qualifier ? call.qualifier + "." : ""}{call.methodName}() — destino não confirmado</button>)}

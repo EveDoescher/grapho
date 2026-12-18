@@ -242,6 +242,8 @@ pub fn parse_corporate_ecosystem_with_progress(
                     sql_tables: Vec::new(),
                     conditions: Vec::new(),
                     sql_queries: Vec::new(),
+                    return_sites: None,
+        control_flow: None,
                 }],
             });
             out.web_calls.extend(found_calls);

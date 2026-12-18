@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import ts from 'typescript';
 const code = ts.transpileModule(await readFile(new URL('../src/lib/flowModel.ts', import.meta.url), 'utf8'), {compilerOptions:{module:ts.ModuleKind.ESNext, target:ts.ScriptTarget.ES2022}}).outputText;
-const {buildFlowTree, buildSequence, buildFieldTree, indexSymbols, listEntryPoints, parseParam, resolveType, structuralEdges, getEndpointsUsingSymbol, possibleDispatchTargets, resolveCallTarget} = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+const {buildFlowTree, buildSequence, buildFieldTree, connectControlFlow, flowCallText, flowMethodEvents, indexSymbols, listEntryPoints, methodControlFlow, parseParam, resolveType, structuralEdges, getEndpointsUsingSymbol, possibleDispatchTargets, resolveCallTarget, visibleControlFlow} = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 const placementCode = ts.transpileModule(await readFile(new URL('../src/lib/flowEnumPlacement.ts', import.meta.url), 'utf8'), {compilerOptions:{module:ts.ModuleKind.ESNext, target:ts.ScriptTarget.ES2022}}).outputText;
 const { placeFlowEnum } = await import('data:text/javascript;base64,' + Buffer.from(placementCode).toString('base64'));
 const owner = { x: 350, y: 200, width: 286, height: 160 };
@@ -83,10 +83,81 @@ assert.equal(dispatchTree.children.length,1);
 assert.equal(dispatchTree.children[0].symbol.id,'Impl');
 assert.equal(dispatchTree.children[0].confirmed,false,'Interface dispatch must remain visibly uncertain');
 assert.equal(dispatchTree.unresolvedCalls.length,1,'The unresolved source call remains available as evidence');
+const [dispatchEvent] = flowMethodEvents(dispatchTree);
+assert.equal(dispatchEvent.kind, 'call');
+assert.equal(dispatchEvent.unresolved, true);
+assert.deepEqual(dispatchEvent.targets.map(target => target.symbol.id), ['Impl']);
+assert.equal(flowCallText({...dispatchEvent.call, arguments:['request.getId()', 'true']}), 'port.execute(request.getId(), true)');
 const ordered = symbol('Ordered',[{...method('run',[call('unknown','afterQuery',8)]),
+  conditions:[{text:'(invalid)',line:5,kind:'if_statement'}],
   sqlTables:['ORDERS','UNKNOWN'], sqlQueries:[{text:'SELECT * FROM ORDERS',line:4,kind:'sql_literal'}],
+  returnSites:[{expression:'new Result()', condition:'!((invalid))',line:10}],
   throws:[{exceptionType:'Failure',condition:'invalid',line:6}]}]);
 const orderedSnapshot = {...snapshot,symbols:[ordered],edges:[]};
+const orderedTree = buildFlowTree(orderedSnapshot,indexSymbols(orderedSnapshot),'Ordered','run');
+assert.deepEqual(flowMethodEvents(orderedTree).map(({kind, line}) => [kind, line]),
+  [['sql', 4], ['condition', 5], ['throw', 6], ['call', 8], ['return', 10]]);
+const callStepAt = index => ({kind:'call', index});
+const control = connectControlFlow('entry', [
+  {kind:'decision', condition:'valid', line:1, whenTrue:[
+    callStepAt(0),
+    {kind:'decision', condition:'cached', line:2, whenTrue:[{kind:'return', index:0}], whenFalse:[callStepAt(1)]},
+  ], whenFalse:[callStepAt(2)]},
+  callStepAt(3),
+  {kind:'return', index:1},
+]);
+const nodeForCall = index => control.nodes.find(node => node.instruction.kind === 'call' && node.instruction.index === index).id;
+const [outer, inner] = control.nodes.filter(node => node.instruction.kind === 'decision');
+assert.deepEqual(control.edges.filter(edge => edge.source === outer.id).map(edge => [edge.label, edge.target]),
+  [['yes', nodeForCall(0)], ['no', nodeForCall(2)]]);
+assert.ok(control.edges.some(edge => edge.source === nodeForCall(0) && edge.target === inner.id));
+assert.deepEqual(control.edges.filter(edge => edge.target === nodeForCall(3)).map(edge => edge.source), [nodeForCall(1), nodeForCall(2)]);
+assert.equal(control.returns[0].from[0].id, inner.id);
+assert.equal(control.returns[0].from[0].label, 'yes');
+assert.deepEqual(control.continues, []);
+const earlyThrow = connectControlFlow('entry', [
+  {kind:'decision', condition:'invalid', line:1, whenTrue:[{kind:'throw', index:0}], whenFalse:[]}, callStepAt(0),
+]);
+assert.deepEqual(earlyThrow.edges.slice(1).map(edge => [edge.label, earlyThrow.nodes.find(node => node.id === edge.target).instruction.kind]),
+  [['yes', 'throw'], ['no', 'call']]);
+
+const legacyMethod = {...ordered.methods[0],
+  conditions:[{text:'(a)',line:1,kind:'if_statement'},{text:'(b)',line:3,kind:'if_statement'},{text:'(c)',line:4,kind:'if_statement'}],
+  throws:[], returnSites:[], calls:[{...call('port','send',5),condition:'(((a)) && ((b))) && (!((c)))'}],
+};
+const legacyTree = {...orderedTree, method:legacyMethod, throws:[]};
+const [legacyA] = methodControlFlow(legacyTree);
+assert.equal(legacyA.condition, '(a)');
+assert.equal(legacyA.whenTrue[0].condition, '(b)');
+assert.equal(legacyA.whenTrue[0].whenTrue[0].condition, '(c)');
+assert.equal(legacyA.whenTrue[0].whenTrue[0].whenFalse[0].kind, 'call');
+
+const authCalls = [
+  call('request','email',1), call('email','trim',1), call('repository','findByEmail',2),
+  call('user','getActive',3), call('encoder','matches',5), call('tokens','generateToken',7),
+  {...call('LoginResponse','LoginResponse',8), callKind:'constructor'},
+];
+const authMethod = {...method('login', authCalls), controlFlow:[
+  callStepAt(0), callStepAt(1), callStepAt(2), callStepAt(3),
+  {kind:'decision', condition:'active', line:3, whenTrue:[], whenFalse:[{kind:'throw', index:0}]},
+  callStepAt(4),
+  {kind:'decision', condition:'(!passwordMatches)', line:6, whenTrue:[{kind:'throw', index:1}], whenFalse:[]},
+  callStepAt(5), callStepAt(6), {kind:'return',index:0},
+]};
+const authSymbol = symbol('AuthService',[authMethod],[{name:'repository',fieldType:'UserRepository'}]);
+const repository = symbol('UserRepository',[]);
+const tokenMethod = method('generateToken',[]);
+const getActive = method('getActive',[]);
+const authTree = {...legacyTree, method:authMethod, symbol:authSymbol, children:[
+  {...legacyTree, callSite:authCalls[3], method:getActive, symbol:{...symbol('User',[getActive]), stereotype:'DB'}},
+  {...legacyTree, callSite:authCalls[5], method:tokenMethod, symbol:symbol('TokenService',[tokenMethod])},
+]};
+const authPlan = visibleControlFlow(authTree, indexSymbols({...snapshot, symbols:[authSymbol, repository]}));
+assert.deepEqual(authPlan.map(step => step.kind), ['call', 'decision', 'decision', 'call', 'return']);
+assert.equal(authPlan[0].index, 2);
+assert.equal(authPlan[2].condition, 'passwordMatches');
+assert.equal(authPlan[2].whenFalse[0].kind, 'throw');
+assert.equal(authPlan[3].index, 5);
 const steps = buildSequence(orderedSnapshot,indexSymbols(orderedSnapshot),'Ordered','run').steps;
 const sqlStep = steps.findIndex(s => s.to === 'table::ORDERS');
 const errorStep = steps.findIndex(s => s.kind === 'error');

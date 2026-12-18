@@ -1,34 +1,29 @@
 /* IntelliJ-style code symbol glyphs: a colored disc with a single letter. */
+import { diagramColor, diagramSymbolColor } from "../../lib/palette";
 
-const SYMBOLS: Record<string, { letter: string; color: string }> = {
-  Class: { letter: "C", color: "sky" },
-  Interface: { letter: "I", color: "jade" },
-  Enum: { letter: "E", color: "violet" },
-  Record: { letter: "R", color: "teal" },
-  Annotation: { letter: "@", color: "amber" },
-  Program: { letter: "P", color: "orange" },
-  Copybook: { letter: "B", color: "amber" },
-  WebPage: { letter: "W", color: "jade" },
-  Method: { letter: "m", color: "amber" },
-  Field: { letter: "f", color: "orchid" },
+const SYMBOLS: Record<string, string> = {
+  Class: "C", Object: "O", Interface: "I", Enum: "E", Record: "R", Annotation: "@",
+  Program: "P", Copybook: "B", WebPage: "W", Method: "m", Field: "f",
 };
 
 export function SymbolIcon({
   kind,
+  stereotype,
   size = 18,
 }: {
   kind: string;
+  stereotype?: string;
   size?: number;
 }) {
-  const meta = SYMBOLS[kind] ?? SYMBOLS.Class;
-  const c = `var(--c-${meta.color})`;
+  const resolvedKind = kind === "Class" && stereotype === "PAYLOAD" ? "Object" : kind;
+  const c = diagramColor(diagramSymbolColor(kind, stereotype));
   return (
     <svg
       width={size}
       height={size}
       viewBox="0 0 20 20"
       role="img"
-      aria-label={kind}
+      aria-label={resolvedKind}
       className="shrink-0"
     >
       <circle
@@ -36,7 +31,7 @@ export function SymbolIcon({
         cy="10"
         r="8.6"
         style={{
-          fill: `color-mix(in srgb, ${c} 20%, transparent)`,
+          fill: `color-mix(in srgb, ${c} var(--diagram-glyph-strength), var(--island-solid))`,
           stroke: c,
         }}
         strokeWidth="1.3"
@@ -50,7 +45,7 @@ export function SymbolIcon({
         fontFamily="var(--font-mono)"
         style={{ fill: c }}
       >
-        {meta.letter}
+        {SYMBOLS[resolvedKind] ?? SYMBOLS.Class}
       </text>
     </svg>
   );

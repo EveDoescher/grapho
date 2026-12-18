@@ -41,7 +41,9 @@ import {
   type FieldNode,
   type SymbolIndex,
 } from "../../lib/flowModel";
-import { readCssVar, readThemeColor } from "../../lib/palette";
+import { diagramColor, readCssVar, readDiagramColor } from "../../lib/palette";
+import { DiagramIcon } from "../icons/DiagramIcon";
+import { DiagramLegend } from "../shared/DiagramLegend";
 import { LanguageIcon, TechIconOnly } from "../icons/LanguageIcon";
 import { SymbolIcon } from "../icons/SymbolIcon";
 import { useMeasuredSizes, withMeasuredSizes } from "../../lib/useMeasuredSizes";
@@ -56,22 +58,6 @@ import { ContractSpecification, contractTestModel, type ContractSide } from "./C
 import type { ProjectRecord, SymbolRecord } from "../../types/grapho";
 
 const elk = new ELK();
-
-function verbColor(verb?: string | null): string {
-  switch ((verb ?? "").toUpperCase()) {
-    case "POST":
-      return "jade";
-    case "GET":
-      return "sky";
-    case "PUT":
-    case "PATCH":
-      return "amber";
-    case "DELETE":
-      return "rose";
-    default:
-      return "sky";
-  }
-}
 
 /* ============================================================================
    1. INTERACTIVE CONTRACT & DATA-FLOW CANVAS NODES
@@ -93,8 +79,7 @@ interface ContractEndpointNodeData extends Record<string, unknown> {
 const ContractEndpointNode = memo(function ContractEndpointNode({
   data,
 }: NodeProps<Node<ContractEndpointNodeData, "contractEndpoint">>) {
-  const accent = data.protocol === "REST" ? verbColor(data.httpMethod) : "sky";
-  const c = `var(--c-${accent})`;
+  const c = diagramColor("entry");
 
   return (
     <div
@@ -102,19 +87,19 @@ const ContractEndpointNode = memo(function ContractEndpointNode({
       style={{
         background: "var(--island-solid)",
         border: `2px solid ${c}`,
-        boxShadow: `0 0 0 4px color-mix(in srgb, ${c} 18%, transparent), var(--shadow-pop)`,
+        boxShadow: "var(--shadow-pop)",
       }}
     >
       <Handle
         type="target"
         position={Position.Left}
-        style={{ width: 9, height: 9, background: "var(--c-amber)", border: "2px solid var(--island-solid)" }}
+        style={{ width: 9, height: 9, background: "var(--diagram-entry)", border: "2px solid var(--island-solid)" }}
       />
 
       <div
         className="flex items-center justify-between gap-2 rounded-t-[18px] px-3.5 py-2.5"
         style={{
-          background: `linear-gradient(135deg, color-mix(in srgb, ${c} 22%, transparent), color-mix(in srgb, ${c} 6%, transparent))`,
+          background: `color-mix(in srgb, ${c} var(--diagram-surface-strength), var(--island-solid))`,
           borderBottom: "1px solid var(--line)",
         }}
       >
@@ -122,7 +107,10 @@ const ContractEndpointNode = memo(function ContractEndpointNode({
           {data.protocol === "REST" ? (
             <span
               className="rounded-md px-2 py-0.5 font-mono text-[10.5px] font-bold"
-              style={{ background: c, color: "#07101c" }}
+              style={{
+                background: `color-mix(in srgb, ${c} var(--diagram-glyph-strength), var(--island-solid))`,
+                color: c,
+              }}
             >
               {data.httpMethod ?? "HTTP"}
             </span>
@@ -151,7 +139,7 @@ const ContractEndpointNode = memo(function ContractEndpointNode({
 
         <div className="rounded-xl border border-line bg-field px-3 py-2">
           <div className="text-[10px] font-semibold uppercase tracking-wide text-ink-3">
-            Método responsável
+            <span className="flex items-center gap-1"><DiagramIcon role="method" size={13} /> Método responsável</span>
           </div>
           <div className="mt-0.5 break-words font-mono text-[11.5px] font-semibold text-ink">
             {data.handlerClass}.{data.handlerMethod}()
@@ -168,8 +156,8 @@ const ContractEndpointNode = memo(function ContractEndpointNode({
                 key={ex}
                 className="rounded px-1.5 py-0.5 font-mono text-[10px]"
                 style={{
-                  color: "var(--c-rose)",
-                  background: "color-mix(in srgb, var(--c-rose) 14%, transparent)",
+                  color: "var(--diagram-failure)",
+                  background: "color-mix(in srgb, var(--diagram-failure) 14%, transparent)",
                 }}
               >
                 falha: {ex}
@@ -196,7 +184,7 @@ const ContractEndpointNode = memo(function ContractEndpointNode({
       <Handle
         type="source"
         position={Position.Right}
-        style={{ width: 9, height: 9, background: "var(--c-jade)", border: "2px solid var(--island-solid)" }}
+        style={{ width: 9, height: 9, background: "var(--diagram-exit)", border: "2px solid var(--island-solid)" }}
       />
     </div>
   );
@@ -217,13 +205,8 @@ interface ContractSchemaNodeData extends Record<string, unknown> {
 const ContractSchemaNode = memo(function ContractSchemaNode({
   data,
 }: NodeProps<Node<ContractSchemaNodeData, "contractSchema">>) {
-  const accent =
-    data.role === "request"
-      ? "amber"
-      : data.role === "response"
-      ? "jade"
-      : "violet";
-  const c = `var(--c-${accent})`;
+  const role = data.role === "request" ? "entry" : data.role === "response" ? "exit" : "object";
+  const c = diagramColor(role);
   const roleLabel =
     data.role === "request"
       ? "Entrada · requisição"
@@ -236,7 +219,7 @@ const ContractSchemaNode = memo(function ContractSchemaNode({
       className="w-[318px] rounded-2xl [overflow-wrap:anywhere]"
       style={{
         background: "var(--island-solid)",
-        border: `1.5px solid color-mix(in srgb, ${c} 48%, var(--line-strong))`,
+        border: `1.5px solid color-mix(in srgb, ${c} var(--diagram-border-strength), var(--line-strong))`,
         boxShadow: "var(--shadow-island)",
       }}
     >
@@ -249,7 +232,7 @@ const ContractSchemaNode = memo(function ContractSchemaNode({
       <div
         className="rounded-t-2xl px-3.5 py-2.5"
         style={{
-          background: `color-mix(in srgb, ${c} 14%, transparent)`,
+          background: `color-mix(in srgb, ${c} var(--diagram-surface-strength), var(--island-solid))`,
           borderBottom: "1px solid var(--line)",
         }}
       >
@@ -257,7 +240,7 @@ const ContractSchemaNode = memo(function ContractSchemaNode({
           {roleLabel}
         </div>
         <div className="mt-1 flex min-w-0 items-center gap-2">
-          <SymbolIcon kind={data.symbol?.kind ?? "Class"} size={17} />
+          <DiagramIcon role={role} size={17} />
           <span className="min-w-0 font-mono text-[12.5px] font-bold text-ink" title={data.typeName}>
             {data.typeName}
           </span>
@@ -282,13 +265,13 @@ const ContractSchemaNode = memo(function ContractSchemaNode({
                   {f.required && (
                     <span
                       className="ml-1 font-bold"
-                      style={{ color: "var(--c-orange)" }}
+                      style={{ color: "var(--diagram-field)" }}
                       title="Obrigatorio"
                     >
                       *
                     </span>
                   )}</span>
-                  <span className="min-w-0 max-w-[48%] truncate text-[10.5px]" title={f.type} style={{ color: f.enumDeclaredValues ? "var(--c-violet)" : c }}>
+                  <span className="min-w-0 max-w-[48%] truncate text-[10.5px]" title={f.type} style={{ color: f.enumDeclaredValues ? "var(--diagram-enum)" : c }}>
                     {f.enumDeclaredValues && "Enum · "}{simpleType(f.type)}
                   {f.maxLength !== null && (
                     <span className="ml-1 text-[9.5px] text-ink-3">({f.maxLength})</span>
@@ -298,7 +281,7 @@ const ContractSchemaNode = memo(function ContractSchemaNode({
             ))}
             {data.fields.length > 10 && (
               <div className="pt-1 text-center font-mono text-[10px] text-ink-3">
-                +{data.fields.length - 10} campos adicionais na Arvore de Campos
+                +{data.fields.length - 10} campos na especificação
               </div>
             )}
           </div>
@@ -315,7 +298,7 @@ const ContractSchemaNode = memo(function ContractSchemaNode({
                   data.onInspectClass?.();
                 }}
               >
-                <Orbit size={11} style={{ color: "var(--c-orchid)" }} />
+                <Orbit size={11} style={{ color: "var(--diagram-link)" }} />
                 Ver Classe
               </button>
             ) : (
@@ -330,7 +313,7 @@ const ContractSchemaNode = memo(function ContractSchemaNode({
                   data.onOpenPayloadStudio?.();
                 }}
               >
-                <FileJson2 size={11} style={{ color: "var(--c-amber)" }} />
+                <FileJson2 size={11} style={{ color: "var(--diagram-object)" }} />
                 Dados de teste
               </button>
             )}
@@ -345,7 +328,7 @@ const ContractSchemaNode = memo(function ContractSchemaNode({
       />
       {data.enumPorts?.map((id, index, ports) => (
         <Handle key={id} id={id} type="source" position={Position.Bottom} isConnectable={false}
-          style={{ left: `${(index + 1) * 100 / (ports.length + 1)}%`, background: "var(--c-violet)" }} />
+          style={{ left: `${(index + 1) * 100 / (ports.length + 1)}%`, background: "var(--diagram-enum)" }} />
       ))}
     </div>
   );
@@ -365,9 +348,9 @@ const ENUM_CARD_GAP = 24;
 
 const ContractEnumNode = memo(function ContractEnumNode({ data }: NodeProps<Node<ContractEnumData, "contractEnum">>) {
   return <div className="rounded-2xl border border-dashed bg-island-solid p-3 [overflow-wrap:anywhere]"
-    style={{ width: ENUM_CARD_WIDTH, borderColor: "var(--c-violet)", boxShadow: "var(--shadow-island)" }}>
-    <Handle type="target" position={Position.Top} isConnectable={false} style={{ background: "var(--c-violet)" }} />
-    <div className="text-[10px] font-semibold uppercase text-[var(--c-violet)]">Enum · tipo da {data.side}</div>
+    style={{ width: ENUM_CARD_WIDTH, borderColor: "var(--diagram-enum)", boxShadow: "var(--shadow-island)" }}>
+    <Handle type="target" position={Position.Top} isConnectable={false} style={{ background: "var(--diagram-enum)" }} />
+    <div className="text-[10px] font-semibold uppercase text-[var(--diagram-enum)]">Enum · tipo da {data.side}</div>
     <div className="mt-1 flex items-center gap-2">
       <SymbolIcon kind="Enum" size={16} />
       <button type="button" className="nodrag nopan min-w-0 cursor-pointer text-left font-mono text-[12px] font-bold text-ink hover:underline"
@@ -404,15 +387,17 @@ function ContractCanvasInner({
 
   const [nodes, setNodes] = useState<Node[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
+  const [layoutError, setLayoutError] = useState("");
 
   const rawGraph = useMemo(() => {
     const gNodes: (Node & { w: number; h: number })[] = [];
     const gEdges: Edge[] = [];
     const enumReferences = new Map<string, Map<string, ContractEnumData>>();
 
-    const amber = readThemeColor("amber", "#eab04a");
-    const jade = readThemeColor("jade", "#43c59a");
-    const violet = readThemeColor("violet", "#a18bff");
+    const entryColor = readDiagramColor("entry");
+    const exitColor = readDiagramColor("exit");
+    const enumColor = readDiagramColor("enum");
+    const objectColor = readDiagramColor("object");
     const islandSolid = readCssVar("island-solid", "#1e2128");
     const ink = readCssVar("ink", "#e9ebf0");
     const lineStrong = readCssVar("line-strong", "rgba(255,255,255,0.16)");
@@ -531,7 +516,7 @@ function ContractCanvasInner({
       emptyMessage: entry.bodyParam && enumValuesForType(entry.bodyParam.type, entry.symbol, entry.bodySymbol)
         ? "Corpo definido pelo enum vinculado."
         : entry.bodyParam ? "Nenhum campo mapeado para o corpo." : "Nenhum parâmetro de entrada mapeado.",
-      onOpenPayloadStudio: entry.bodySymbol && entry.bodySymbol.kind !== "Enum" ? onSwitchToMass : undefined,
+      onOpenPayloadStudio: contractTestModel(entry, "request") ? onSwitchToMass : undefined,
     });
     addSchema(responseId, {
       role: "response", typeName: entry.responseType, symbol: entry.responseSymbol,
@@ -539,8 +524,8 @@ function ContractCanvasInner({
       emptyMessage: enumValuesForType(entry.responseType, entry.symbol, entry.responseSymbol) ? "Retorno definido pelo enum vinculado."
         : entry.responseType === "void" ? "O método não declara um valor de retorno." : "Nenhum campo mapeado para o retorno.",
     });
-    gEdges.push(makeEdge("e::req->ep", requestId, epNodeId, amber, "recebe a requisição"));
-    gEdges.push(makeEdge("e::ep->res", epNodeId, responseId, jade, "retorno declarado"));
+    gEdges.push(makeEdge("e::req->ep", requestId, epNodeId, entryColor, "recebe a requisição"));
+    gEdges.push(makeEdge("e::ep->res", epNodeId, responseId, exitColor, "retorno declarado"));
 
     for (const parameter of entry.otherParams) {
       registerEnum(requestId, "entrada", entry.symbol, parameter.type, `[${parameter.source}] ${parameter.name}`);
@@ -569,14 +554,14 @@ function ContractCanvasInner({
           details: `Campos da ${side} · ${names.join(" · ")}`, emptyMessage: "Estrutura sem campos declarados.",
         });
         const [source, target] = side === "entrada" ? [id, parentId] : [parentId, id];
-        gEdges.push(makeEdge(`e::${id}`, source, target, violet, "tipo declarado do campo", true));
+        gEdges.push(makeEdge(`e::${id}`, source, target, objectColor, "tipo declarado do campo", true));
         linkNestedFields(id, symbol, side, lineage);
       }
     };
     linkNestedFields(requestId, entry.bodySymbol, "entrada");
     linkNestedFields(responseId, entry.responseSymbol, "saída");
 
-    return { gNodes, gEdges, enumReferences, enumColor: violet };
+    return { gNodes, gEdges, enumReferences, enumColor };
   }, [
     entry,
     idx,
@@ -612,6 +597,7 @@ function ContractCanvasInner({
       const schemaNodes = sizedNodes.map(node => ({
         ...node,
         position: posMap.get(node.id) ?? { x: 0, y: 0 },
+        measured: measured.has(node.id) ? { width: node.w, height: node.h } : undefined,
         data: rawGraph.enumReferences.has(node.id)
           ? { ...node.data, enumPorts: [...rawGraph.enumReferences.get(node.id)!.keys()] }
           : node.data,
@@ -641,7 +627,7 @@ function ContractCanvasInner({
       setEdges([...routedEdges, ...enumEdges]);
     };
 
-    run();
+    void run().catch(reason => { if (!cancelled) setLayoutError(String(reason)); });
     return () => {
       cancelled = true;
     };
@@ -654,6 +640,11 @@ function ContractCanvasInner({
   }, [entry.key, nodes.length, fitView]);
 
   const dotColor = readCssVar("canvas-dot", "rgba(255,255,255,0.08)");
+
+  if (layoutError) return <div role="alert" className="m-4 rounded-xl border border-line bg-island-solid p-4 text-[12px] text-ink">
+    <p className="m-0 font-semibold">Não foi possível montar o mapa do contrato.</p>
+    <p className="mb-0 mt-2 text-ink-2">{layoutError}</p>
+  </div>;
 
   return (
     <ReactFlow
@@ -668,6 +659,7 @@ function ContractCanvasInner({
     >
       <Background variant={BackgroundVariant.Dots} gap={22} size={1.35} color={dotColor} />
       <Controls showInteractive={false} position="bottom-right" />
+      <DiagramLegend colors={["entry", "exit", "object", "enum", "method", "failure"]} />
     </ReactFlow>
   );
 }

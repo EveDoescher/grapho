@@ -1,3 +1,4 @@
+import { diagramColor, type DiagramColor } from "../../lib/palette";
 import {
   AlertTriangle,
   Boxes,
@@ -63,28 +64,28 @@ export function EnvTile({
 
 export const STEREOTYPE_META: Record<
   Stereotype,
-  { label: string; color: string; Icon: LucideIcon }
+  { label: string; color: DiagramColor; Icon: LucideIcon }
 > = {
-  REST: { label: "REST", color: "jade", Icon: Waypoints },
-  SOAP: { label: "SOAP", color: "sky", Icon: Globe },
-  SERVICE: { label: "Servico", color: "violet", Icon: Layers },
-  CICS: { label: "CICS", color: "orange", Icon: Cpu },
-  DB: { label: "Banco", color: "teal", Icon: Database },
-  PAYLOAD: { label: "Payload", color: "amber", Icon: FileJson },
-  ERROR: { label: "Erro", color: "rose", Icon: AlertTriangle },
-  CLASS: { label: "Classe", color: "sky", Icon: Boxes },
+  REST: { label: "REST", color: "entry", Icon: Waypoints },
+  SOAP: { label: "SOAP", color: "entry", Icon: Globe },
+  SERVICE: { label: "Servico", color: "service", Icon: Layers },
+  CICS: { label: "CICS", color: "integration", Icon: Cpu },
+  DB: { label: "Banco", color: "data", Icon: Database },
+  PAYLOAD: { label: "Payload", color: "object", Icon: FileJson },
+  ERROR: { label: "Erro", color: "failure", Icon: AlertTriangle },
+  CLASS: { label: "Classe", color: "class", Icon: Boxes },
 };
 
 export function RoleBadge({ stereotype }: { stereotype: Stereotype }) {
   const meta = STEREOTYPE_META[stereotype] ?? STEREOTYPE_META.CLASS;
-  const c = `var(--c-${meta.color})`;
+  const c = diagramColor(meta.color);
   const Icon = meta.Icon;
   return (
     <span
       className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-[11px] font-medium"
       style={{
         color: c,
-        background: `color-mix(in srgb, ${c} 16%, transparent)`,
+        background: `color-mix(in srgb, ${c} var(--diagram-glyph-strength), var(--island-solid))`,
       }}
     >
       <Icon size={14} strokeWidth={1.85} />
@@ -100,19 +101,19 @@ export function BoundaryIcon({
   kind: string;
   size?: number;
 }) {
-  const map: Record<string, { color: string; Icon: LucideIcon }> = {
-    REST: { color: "jade", Icon: Waypoints },
-    SOAP: { color: "sky", Icon: Globe },
-    CICS: { color: "orange", Icon: Cpu },
-    DB: { color: "teal", Icon: Database },
+  const map: Record<string, { color: DiagramColor; Icon: LucideIcon }> = {
+    REST: { color: "entry", Icon: Waypoints },
+    SOAP: { color: "entry", Icon: Globe },
+    CICS: { color: "integration", Icon: Cpu },
+    DB: { color: "data", Icon: Database },
   };
-  const meta = map[kind] ?? { color: "sky", Icon: Server };
+  const meta = map[kind] ?? { color: "support", Icon: Server };
   const Icon = meta.Icon;
   return (
     <Icon
       size={size}
       strokeWidth={1.7}
-      style={{ color: `var(--c-${meta.color})` }}
+      style={{ color: diagramColor(meta.color) }}
       className="shrink-0"
     />
   );

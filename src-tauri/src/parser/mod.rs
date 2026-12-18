@@ -4,7 +4,7 @@ use crate::gir::{
     TypedParameter,
 };
 use crate::models::{
-    MethodCallSite, MethodSummary, SourceFact, SymbolField, SymbolRecord, ThrownExceptionSite,
+    FlowInstruction, MethodCallSite, MethodSummary, ReturnSite, SourceFact, SymbolField, SymbolRecord, ThrownExceptionSite,
 };
 use crate::scanner::read_source_resilient;
 use rayon::prelude::*;
@@ -1033,11 +1033,11 @@ fn extract_callables(
                     .to_string()
             });
 
-        let mut calls = Vec::new();
-        let mut throws = Vec::new();
-        let mut sql_tables = Vec::new();
+        let mut body_facts = MethodBodyFacts::default();
+        let mut control_flow = None;
         let mut conditions = Vec::new();
         let mut sql_queries = Vec::new();
+        let method_body = child.child_by_field_name("body");
         let mut local_variables: Vec<LocalVariableFact> = typed_parameters
             .iter()
             .filter(|tp| !tp.name.is_empty())
@@ -1049,7 +1049,8 @@ fn extract_callables(
             })
             .collect();
 
-        if let Some(method_body) = child.child_by_field_name("body") {
+        if let Some(method_body) = method_body {
+            let mut instructions = Vec::new();
             collect_method_facts_and_locals(
                 method_body,
                 bytes,
@@ -1057,15 +1058,14 @@ fn extract_callables(
                 &mut sql_queries,
                 &mut local_variables,
             );
-            walk_method_body(
-                method_body,
-                bytes,
-                None,
-                &mut calls,
-                &mut throws,
-                &mut sql_tables,
-            );
+            walk_method_body(method_body, bytes, None, &mut body_facts, &mut instructions);
+            if !method_body.has_error() {
+                control_flow = Some(instructions);
+            }
         }
+
+        let MethodBodyFacts { calls, mut throws, sql_tables, returns } = body_facts;
+        let return_sites = method_body.map(|_| returns);
 
         // Declared `throws FooException, BarException` clause on method header
         let mut header_cur = child.walk();
@@ -1116,6 +1116,8 @@ fn extract_callables(
             sql_tables,
             conditions,
             sql_queries,
+            return_sites,
+            control_flow,
         });
     };
 
@@ -1161,59 +1163,91 @@ fn extract_call_args(args_node: Option<Node<'_>>, bytes: &[u8]) -> (Vec<String>,
     (arg_literals, arguments)
 }
 
+#[derive(Default)]
+struct MethodBodyFacts {
+    calls: Vec<MethodCallSite>,
+    throws: Vec<ThrownExceptionSite>,
+    sql_tables: Vec<String>,
+    returns: Vec<ReturnSite>,
+}
+
 fn walk_method_body(
     node: Node<'_>,
     bytes: &[u8],
     active_if_condition: Option<&str>,
-    calls: &mut Vec<MethodCallSite>,
-    throws: &mut Vec<ThrownExceptionSite>,
-    sql_tables: &mut Vec<String>,
+    facts: &mut MethodBodyFacts,
+    flow: &mut Vec<FlowInstruction>,
 ) {
     match node.kind() {
         // Do not descend into anonymous/local inner class bodies as part of the enclosing method's direct calls
         "class_declaration" | "interface_declaration" | "enum_declaration" | "record_declaration" => {
             return;
         }
-        "if_statement" => {
+        "if_statement" | "ternary_expression" => {
             if let Some(condition) = node.child_by_field_name("condition") {
                 let text = condition.utf8_text(bytes).unwrap_or("").trim();
-                walk_method_body(
-                    condition,
-                    bytes,
-                    active_if_condition,
-                    calls,
-                    throws,
-                    sql_tables,
-                );
-                let combine = |branch: &str| match active_if_condition {
-                    Some(parent) => format!("({parent}) && ({branch})"),
-                    None => branch.to_string(),
+                // The decision card already shows this expression, including its calls.
+                walk_method_body(condition, bytes, active_if_condition, facts, &mut Vec::new());
+                let mut branch = |field: &str, expression: &str| {
+                    let mut instructions = Vec::new();
+                    if let Some(body) = node.child_by_field_name(field) {
+                        let guard = match active_if_condition {
+                            Some(parent) => format!("({parent}) && ({expression})"),
+                            None => expression.to_string(),
+                        };
+                        walk_method_body(body, bytes, Some(&guard), facts, &mut instructions);
+                    }
+                    instructions
                 };
-                if let Some(branch) = node.child_by_field_name("consequence") {
-                    let guard = combine(text);
-                    walk_method_body(branch, bytes, Some(&guard), calls, throws, sql_tables);
-                }
-                if let Some(branch) = node.child_by_field_name("alternative") {
-                    let guard = combine(&format!("!({text})"));
-                    walk_method_body(branch, bytes, Some(&guard), calls, throws, sql_tables);
-                }
+                let when_true = branch("consequence", text);
+                let when_false = branch("alternative", &format!("!({text})"));
+                flow.push(FlowInstruction::Decision {
+                    condition: text.to_string(),
+                    line: condition.start_position().row + 1,
+                    when_true,
+                    when_false,
+                });
                 return;
             }
+        }
+        "lambda_expression" | "while_statement" | "do_statement" | "for_statement"
+        | "enhanced_for_statement" | "switch_expression" | "try_statement"
+        | "try_with_resources_statement" | "labeled_statement" => {
+            if node.kind() != "lambda_expression" {
+                flow.push(FlowInstruction::Inspect {
+                    construct: node.kind().to_string(),
+                    line: node.start_position().row + 1,
+                });
+            }
+            let mut cursor = node.walk();
+            let mut unmodeled = Vec::new();
+            for child in node.children(&mut cursor) {
+                walk_method_body(child, bytes, active_if_condition, facts, &mut unmodeled);
+            }
+            return;
+        }
+        "binary_expression" if node.child_by_field_name("operator").is_some_and(|operator| matches!(operator.kind(), "&&" | "||")) => {
+            // Preserve call facts without sequencing a short-circuited operand in the diagram.
+            let mut cursor = node.walk();
+            let mut unmodeled = Vec::new();
+            for child in node.children(&mut cursor) {
+                walk_method_body(child, bytes, active_if_condition, facts, &mut unmodeled);
+            }
+            return;
         }
         "method_invocation" => {
             // Walk receiver/object first so chained calls `a.b().c()` appear in natural execution order!
             let object_node = node.child_by_field_name("object");
             if let Some(obj) = object_node {
-                walk_method_body(obj, bytes, active_if_condition, calls, throws, sql_tables);
+                walk_method_body(obj, bytes, active_if_condition, facts, flow);
             }
             if let Some(args_node) = node.child_by_field_name("arguments") {
                 walk_method_body(
                     args_node,
                     bytes,
                     active_if_condition,
-                    calls,
-                    throws,
-                    sql_tables,
+                    facts,
+                    flow,
                 );
             }
 
@@ -1260,7 +1294,8 @@ fn walk_method_body(
 
                     let (arg_literals, arguments) =
                         extract_call_args(node.child_by_field_name("arguments"), bytes);
-                    calls.push(MethodCallSite {
+                    flow.push(FlowInstruction::Call { index: facts.calls.len() });
+                    facts.calls.push(MethodCallSite {
                         qualifier: qualifier.clone(),
                         method_name: m_name.trim().to_string(),
                         arg_literals,
@@ -1282,9 +1317,8 @@ fn walk_method_body(
                     args_node,
                     bytes,
                     active_if_condition,
-                    calls,
-                    throws,
-                    sql_tables,
+                    facts,
+                    flow,
                 );
             }
             if let Some(type_node) = node.child_by_field_name("type") {
@@ -1299,7 +1333,8 @@ fn walk_method_body(
                     if !parent_is_throw && !clean_type.is_empty() {
                         let (arg_literals, arguments) =
                             extract_call_args(node.child_by_field_name("arguments"), bytes);
-                        calls.push(MethodCallSite {
+                        flow.push(FlowInstruction::Call { index: facts.calls.len() });
+                        facts.calls.push(MethodCallSite {
                             qualifier: Some(clean_type.to_string()),
                             method_name: simple_ctor.to_string(),
                             arg_literals,
@@ -1322,7 +1357,8 @@ fn walk_method_body(
                     let qual = lhs.trim().trim_start_matches("this.");
                     let m_name = rhs.trim();
                     if !m_name.is_empty() {
-                        calls.push(MethodCallSite {
+                        flow.push(FlowInstruction::Call { index: facts.calls.len() });
+                        facts.calls.push(MethodCallSite {
                             qualifier: if qual.is_empty() || qual == "this" {
                                 None
                             } else {
@@ -1350,7 +1386,36 @@ fn walk_method_body(
                 }
             }
         }
+        "return_statement" => {
+            let mut cursor = node.walk();
+            let expression = node.named_children(&mut cursor).find(|child| !child.is_extra());
+            if let Some(expression) = expression {
+                walk_method_body(expression, bytes, active_if_condition, facts, flow);
+            }
+            let mut ancestor = node.parent();
+            while let Some(parent) = ancestor {
+                match parent.kind() {
+                    "lambda_expression" => break,
+                    "method_declaration" | "constructor_declaration" => {
+                        let expression = expression.and_then(|child| child.utf8_text(bytes).ok()).map(str::to_owned);
+                        flow.push(FlowInstruction::Return { index: facts.returns.len() });
+                        facts.returns.push(ReturnSite {
+                            expression,
+                            condition: active_if_condition.map(String::from),
+                            line: node.start_position().row + 1,
+                        });
+                        break;
+                    }
+                    _ => ancestor = parent.parent(),
+                }
+            }
+            return;
+        }
         "throw_statement" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                walk_method_body(child, bytes, active_if_condition, facts, flow);
+            }
             if let Ok(txt) = node.utf8_text(bytes) {
                 let exc_type = txt
                     .trim_start_matches("throw")
@@ -1365,18 +1430,20 @@ fn walk_method_body(
                     .unwrap_or("Exception")
                     .trim()
                     .to_string();
-                throws.push(ThrownExceptionSite {
+                flow.push(FlowInstruction::Throw { index: facts.throws.len() });
+                facts.throws.push(ThrownExceptionSite {
                     exception_type: exc_type,
                     condition: active_if_condition.map(String::from),
                     line: node.start_position().row + 1,
                 });
             }
+            return;
         }
         "string_literal" => {
             if let Ok(lit) = node.utf8_text(bytes) {
                 for table in detect_sql_tables(lit) {
-                    if !sql_tables.contains(&table) {
-                        sql_tables.push(table);
+                    if !facts.sql_tables.contains(&table) {
+                        facts.sql_tables.push(table);
                     }
                 }
             }
@@ -1387,7 +1454,7 @@ fn walk_method_body(
     let cond_ref = active_if_condition;
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk_method_body(child, bytes, cond_ref, calls, throws, sql_tables);
+        walk_method_body(child, bytes, cond_ref, facts, flow);
     }
 }
 
@@ -1857,6 +1924,68 @@ mod reform_tests {
         assert!(method.calls.iter().any(|c| c.method_name == "getStatus"));
         assert!(send.condition.as_deref().unwrap().contains("active"));
         assert!(reject.condition.as_deref().unwrap().contains('!'));
+    }
+
+    #[test]
+    fn extracts_guarded_method_returns_without_lambda_returns() {
+        let source = r#"class Example {
+            String run(boolean active) {
+                Supplier<String> supplier = () -> { return "lambda"; };
+                if (active) return supplier.get();
+                else return "inactive";
+            }
+        }"#;
+        let mut parser = Parser::new();
+        parser.set_language(&tree_sitter_java::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        let class = tree.root_node().named_child(0).unwrap();
+        let methods = extract_callables(
+            class.child_by_field_name("body").unwrap(),
+            source.as_bytes(),
+            "Example",
+            "Example",
+            &[],
+            &HashMap::new(),
+        );
+        let returns = methods[0].return_sites.as_ref().unwrap();
+        assert_eq!(returns.len(), 2);
+        assert_eq!(returns[0].expression.as_deref(), Some("supplier.get()"));
+        assert_eq!(returns[0].condition.as_deref(), Some("(active)"));
+        assert_eq!(returns[0].line, 4);
+        assert_eq!(returns[1].expression.as_deref(), Some("\"inactive\""));
+        assert_eq!(returns[1].condition.as_deref(), Some("!((active))"));
+        assert_eq!(returns[1].line, 5);
+    }
+
+    #[test]
+    fn records_nested_branches_and_continuation_in_statement_order() {
+        let source = r#"class Example {
+            String run(boolean valid, boolean cached) {
+                if (!valid) throw new IllegalStateException();
+                if (cached) { if (hit()) return read(); }
+                else refresh();
+                while (waiting()) poll();
+                return finish();
+            }
+        }"#;
+        let mut parser = Parser::new();
+        parser.set_language(&tree_sitter_java::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        let class = tree.root_node().named_child(0).unwrap();
+        let methods = extract_callables(class.child_by_field_name("body").unwrap(), source.as_bytes(), "Example", "Example", &[], &HashMap::new());
+        let method = &methods[0];
+        let instructions = method.control_flow.as_deref().unwrap();
+        assert_eq!(instructions.len(), 5);
+        let FlowInstruction::Decision { when_true, when_false, .. } = &instructions[0] else { panic!("missing guard") };
+        assert!(matches!(when_true.as_slice(), [FlowInstruction::Throw { index: 0 }]));
+        assert!(when_false.is_empty());
+        let FlowInstruction::Decision { when_true, when_false, .. } = &instructions[1] else { panic!("missing branch") };
+        assert!(matches!(when_true.as_slice(), [FlowInstruction::Decision { .. }]));
+        assert!(matches!(when_false.as_slice(), [FlowInstruction::Call { index: 2 }]));
+        assert!(matches!(instructions[2], FlowInstruction::Inspect { line: 6, .. }));
+        assert!(matches!(instructions[3], FlowInstruction::Call { index: 5 }));
+        assert!(matches!(instructions[4], FlowInstruction::Return { index: 1 }));
+        assert_eq!(method.calls[5].method_name, "finish");
     }
 
     #[test]
